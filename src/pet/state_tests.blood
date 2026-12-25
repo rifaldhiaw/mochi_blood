@@ -1,0 +1,37 @@
+// owns: checks for pet state defaults, tuck-in rules and intent consumption
+// reads: rw_pet (state, needs)
+// writes: nothing
+// invariants: tuck_in is refused mid-crossing or while shocked; new pets start alive
+namespace rw_pet
+
+test "pet_new starts alive with full needs and autonomous steering" {
+    let pet = pet_new()
+    assert pet.state == .Idle && pet.lead.mode == .Auto && pet.ai_control_factor == 1.0
+    assert need_value(pet, .Hunger) == 1.0 && need_value(pet, .Energy) == 1.0
+    assert need_value(pet, .Affection) == 0.5 && need_value(pet, .Boredom) == 0.0
+    assert pet.mood.looking_forward == 0.0
+}
+
+test "tuck in sleeps Mochi at home but not mid-jump across" {
+    let pet = pet_new()
+    let cues = rw_content.cues_empty()
+    assert tuck_in(mut pet, mut cues)
+    assert pet.state == .Sleep && pet.decision_counter >= 3.0
+    assert cues.n == 1u64 && cues.ids[0u64] == rw_content.SfxId.PetHum
+    let pet2 = pet_new()
+    pet2.state = .JumpAcross
+    let cues2 = rw_content.cues_empty()
+    assert !tuck_in(mut pet2, mut cues2)
+    assert pet2.state == .JumpAcross
+}
+
+test "consume_intent clears a queued AI jump only" {
+    let pet = pet_new()
+    pet.intent_dir = 0.7
+    pet.intent_jump_pressed = true
+    pet.intent_has_custom = true
+    pet.intent_custom_jump = -400.0
+    consume_intent(mut pet)
+    assert !pet.intent_jump_pressed && !pet.intent_has_custom
+    assert pet.intent_dir == 0.7 && pet.intent_custom_jump == -400.0
+}

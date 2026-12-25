@@ -1,0 +1,37 @@
+// owns: the one typed game-event queue per frame (reused, cleared in place) for cues, pet signals, toasts, banners and memory starts
+// reads: rw_content cues/toasts/biomes, rw_pet.Signal
+// writes: EventQueue passed `mut`
+// invariants: capacity bounded; events are drained once per step in app/step.blood
+namespace rw_app
+
+@derive(Copy)
+pub enum GameEvent {
+    Cue(rw_content.SfxId),
+    CueAt(rw_content.SfxId, f32),
+    PetSignal(rw_pet.Signal),
+    Toast(rw_content.Toast),
+    MemoryStart { x: f32, y: f32 },
+    BiomeBanner(rw_content.Biome),
+}
+
+pub const EVENT_CAP: u64 = 40u64
+
+pub struct EventQueue {
+    items: Vec<GameEvent>
+}
+
+pub fn events_new() -> EventQueue {
+    EventQueue { items: Vec.with_capacity<GameEvent>(EVENT_CAP) }
+}
+
+pub fn events_clear(mut q: EventQueue) {
+    q.items.clear()
+}
+
+pub fn events_push(mut q: EventQueue, e: GameEvent) {
+    if q.items.len() < EVENT_CAP {
+        q.items.push(e)
+    }
+}
+
+priv fn events_len(q: EventQueue) -> u64 { q.items.len() }

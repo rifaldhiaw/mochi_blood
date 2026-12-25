@@ -1,0 +1,25 @@
+// owns: checks that the map panel registers five biome travel slots in ring order
+// reads: rw_ui (map panel)
+// writes: nothing
+// invariants: BiomeSlot regions map to TravelBiome(biome) for all five biomes
+namespace rw_ui
+
+test "map panel registers five travel regions" {
+    let c = rw_render.cmd_new(8192u64)
+    let r = regions_empty()
+    let t = theme_for(rw_content.palette_at(0.5))
+    let tray = tray_rect(rw_core.rect(0.0, 0.0, 960.0, 600.0))
+    draw_map(mut c, mut r, tray, t, .Meadow, 1.0)
+    assert r.n == 6u64
+    let mut_n = 0u64
+    for i in 0..r.n {
+        let reg = r.list[i]
+        if reg.focusable {
+            let want = rw_content.biome_from_index(mut_n)
+            assert reg.id is .BiomeSlot(b) && b == want
+            assert reg.action is .TravelBiome(b2) && b2 == want
+            mut_n += 1u64
+        }
+    }
+    assert mut_n == 5u64
+}

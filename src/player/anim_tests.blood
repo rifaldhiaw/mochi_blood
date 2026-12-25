@@ -1,0 +1,28 @@
+// owns: pure checks for fx timers, dust/heart pools and footstep cues
+// reads: rw_player (anim, player), rw_pet (mood)
+// writes: nothing
+// invariants: particle pools stay within capacity after many updates
+namespace rw_player
+
+test "fx particles stay within capacity and footsteps fire while running" {
+    let fx = fx_new()
+    let p = player_new(0.0, 0.0)
+    p.vx = 200.0
+    p.on_ground = true
+    p.running = true
+    let mood = rw_pet.mood_normal()
+    let mut_steps = 0u64
+    for _ in 0..240u64 {
+        fx_pet(mut fx)
+        fx_pet(mut fx)
+        fx_hop(mut fx)
+        fx_land(mut fx, 500.0)
+        let out = fx_update(mut fx, p, mood, 1.0 / 60.0)
+        for i in 0..out.cues.n {
+            if out.cues.ids[i] == rw_content.SfxId.RunStep { mut_steps += 1u64 }
+        }
+    }
+    assert mut_steps > 5u64
+    assert fx.dust_n == DUST_CAP && fx.hearts_n == HEART_CAP
+    assert fx.idle_time == 0.0
+}

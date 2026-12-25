@@ -1,0 +1,53 @@
+// owns: controls/hints panel (keyboard shortcuts card with key caps in two columns)
+// reads: rw_ui theme/widgets, rw_render.CmdBuf
+// writes: CmdBuf and Regions passed `mut`
+// invariants: static copy only; registers one plate region so clicks inside do not close
+namespace rw_ui
+
+pub const HINT_ROWS: [str; 7] = [
+    "Move   A / D  or  Left / Right",
+    "Hop    Space / W / Up  (double jump in air)",
+    "Call Mochi   C",
+    "Watch mode   V     Cycle intention   X",
+    "Sound mute   M     Close / Back   Esc",
+    "Panels   Tab to focus, Enter to choose",
+    "Debug overlay   ` or F1",
+]
+
+priv fn hint_chip(mut c: rw_render.CmdBuf, mut x: f32, y: f32, key: str, label: str, t: Theme, alpha: f32) -> f32 {
+    let ks: f32 = 9.8
+    let ls: f32 = 10.6
+    let kw = text_width(key, ks, 2u8) + 12.0
+    let chip = rw_core.mix(rw_core.rgb(0.80, 0.89, 1.0), track_col(t), t.day)
+    rw_render.round_rect(mut c, x, y + 2.0, kw, 17.0, 5.0, rw_core.with_a(chip, (0.18 + 0.06 * t.day) * alpha))
+    rw_render.round_stroke(mut c, x + 0.5, y + 2.5, kw - 1.0, 16.0, 4.5, 1.0, rw_core.with_a(t.ink, 0.10 * alpha))
+    rw_render.text(mut c, x + kw * 0.5, y + 5.0, ks, 2u8, rw_core.with_a(t.ink, alpha), key, 1u8)
+    x += kw + 7.0
+    rw_render.text(mut c, x, y + 5.2, ls, 1u8, rw_core.with_a(t.ink_dim, 0.94 * alpha), label, 0u8)
+    x += text_width(label, ls, 1u8)
+    return x
+}
+
+pub fn draw_hints(mut c: rw_render.CmdBuf, mut regions: Regions, tray: rw_core.Rect, t: Theme, alpha: f32) {
+    let _ = regions_push(mut regions, .PanelPlate, .Noop, tray, false)
+    rw_render.alpha_push(mut c, alpha)
+    panel_glass(mut c, tray, 18.0, t, 1.0)
+    rw_render.text(mut c, tray.x + 20.0, tray.y + 14.0, 14.5, 3u8, t.ink, "Controls", 0u8)
+    let sub = "Tab to focus  ·  Enter to choose"
+    rw_render.text(mut c, tray.x + tray.w - 20.0, tray.y + 18.0, 9.4, 1u8, rw_core.with_a(t.ink_dim, 0.72), sub, 2u8)
+    let keys_a: [str; 6] = ["A D", "Space", "1-5", "B N", "T", "V"]
+    let labels_a: [str; 6] = ["Move", "Hop", "Time", "Biome", "Pace", "Watch"]
+    let keys_b: [str; 6] = ["C", "M", "K", "H", "Esc", "`"]
+    let labels_b: [str; 6] = ["Call Mochi", "Mute sound", "Shortcuts", "Hide HUD", "Back", "Debug"]
+    let y0 = tray.y + 48.0
+    let step: f32 = 22.0
+    let col_b = tray.x + tray.w * 0.5 + 6.0
+    for i in 0..6u64 {
+        let y = y0 + i.to_f32() * step
+        let xa = tray.x + 20.0
+        let xb = col_b + 0.0
+        let _ = hint_chip(mut c, mut xa, y, keys_a[i], labels_a[i], t, 1.0)
+        let _ = hint_chip(mut c, mut xb, y, keys_b[i], labels_b[i], t, 1.0)
+    }
+    rw_render.alpha_pop(mut c)
+}

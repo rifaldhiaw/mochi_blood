@@ -1,0 +1,53 @@
+// owns: checks for the memory cutscene phases, toasts/timers and one-time onboarding tips
+// reads: rw_app (cutscene), rw_save, rw_content
+// writes: nothing
+// invariants: memory zooms in and back out; tips never repeat
+namespace rw_app
+
+test "memory moment zooms in, holds, dismisses early and returns to none" {
+    let f = flow_new()
+    assert !memory_active(f) && memory_k(f) == 0.0
+    flow_start_memory(mut f, 80.0, 432.0)
+    assert memory_active(f) && memory_k(f) == 0.0
+    for _ in 0..50u64 { flow_tick(mut f, 1.0 / 60.0, true, false) }
+    assert f.memory.phase == MemPhase.Hold && memory_k(f) == 1.0
+    assert f.memory.focus_x == 80.0 && f.memory.focus_y == 432.0
+    flow_tick(mut f, 1.0 / 60.0, true, true)
+    assert f.memory.phase == MemPhase.Out
+    assert memory_k(f) <= 1.0 && memory_k(f) > 0.0
+    for _ in 0..40u64 { flow_tick(mut f, 1.0 / 60.0, true, false) }
+    assert f.memory.phase == MemPhase.None && !memory_active(f)
+}
+
+test "toasts, banners and weather fade timers expire" {
+    let f = flow_new()
+    flow_show_toast(mut f, .Morning)
+    flow_show_banner(mut f, .Meadow)
+    f.weather_fade = 0.0
+    assert f.toast is .Some(t) && t == rw_content.Toast.Morning
+    for _ in 0..240u64 { flow_tick(mut f, 1.0 / 60.0, false, false) }
+    assert f.toast is .None && f.banner_timer == 0.0
+    assert f.weather_fade == 1.0
+    assert f.toast_timer == 0.0
+}
+
+test "onboarding tips show once in order and persist in progress" {
+    let progress = rw_save.progress_new()
+    let f = flow_new()
+    let wish = rw_content.wish_new()
+    step_tips(mut progress, mut f, wish, .City, false, 0u64)
+    assert f.tip is .Some(t) && t == rw_content.TipId.Move
+    assert rw_save.tip_seen(progress, .Move)
+    f.tip_timer = 0.0
+    step_tips(mut progress, mut f, wish, .City, true, 0u64)
+    assert f.tip is .Some(t) && t == rw_content.TipId.Home
+    f.tip_timer = 0.0
+    step_tips(mut progress, mut f, wish, .Meadow, true, 3u64)
+    assert f.tip is .Some(t) && t == rw_content.TipId.Journal
+    f.tip_timer = 0.0
+    step_tips(mut progress, mut f, wish, .Meadow, true, 3u64)
+    assert f.tip is .Some(t) && t == rw_content.TipId.Travel
+    f.tip_timer = 0.0
+    step_tips(mut progress, mut f, wish, .Meadow, true, 3u64)
+    assert f.tip is .None
+}

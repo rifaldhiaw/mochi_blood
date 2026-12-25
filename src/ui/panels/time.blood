@@ -1,0 +1,86 @@
+// owns: time tray panel: local-time sync card and four speed preset chips (rain_world layout)
+// reads: rw_ui TimeSpeed, rw_app.Clock via params, rw_ui theme/widgets
+// writes: CmdBuf and Regions passed `mut`
+// invariants: one focusable SyncTime region and one focusable chip per TimeSpeed preset
+namespace rw_ui
+
+pub fn speed_name(s: TimeSpeed) -> str {
+    match s {
+        .Paused => "Pause"
+        .Slow => "Slow"
+        .Normal => "Normal"
+        .Fast => "Fast"
+    }
+}
+
+priv fn draw_local_clock(mut c: rw_render.CmdBuf, x: f32, y: f32, local_progress: f32, col: rw_core.Color) {
+    if local_progress < 0.0 {
+        rw_render.text(mut c, x, y, 10.6, 1u8, col, "--:--", 0u8)
+        return
+    }
+    let total = (rw_core.clamp01(local_progress) * 1440.0).to_u64() % 1440u64
+    let h = total / 60u64
+    let m = total % 60u64
+    let size: f32 = 10.6
+    let mut_x = x
+    let d0 = DIGITS[h / 10u64]
+    rw_render.text(mut c, mut_x, y, size, 1u8, col, d0, 0u8)
+    mut_x += text_width(d0, size, 1u8)
+    let d1 = DIGITS[h % 10u64]
+    rw_render.text(mut c, mut_x, y, size, 1u8, col, d1, 0u8)
+    mut_x += text_width(d1, size, 1u8)
+    rw_render.text(mut c, mut_x, y, size, 1u8, col, ":", 0u8)
+    mut_x += text_width(":", size, 1u8)
+    let d2 = DIGITS[m / 10u64]
+    rw_render.text(mut c, mut_x, y, size, 1u8, col, d2, 0u8)
+    mut_x += text_width(d2, size, 1u8)
+    let d3 = DIGITS[m % 10u64]
+    rw_render.text(mut c, mut_x, y, size, 1u8, col, d3, 0u8)
+}
+
+pub fn draw_time(mut c: rw_render.CmdBuf, mut regions: Regions, tray: rw_core.Rect, t: Theme, speed: TimeSpeed, local_progress: f32, synced: bool, alpha: f32) {
+    let _ = regions_push(mut regions, .PanelPlate, .Noop, tray, false)
+    rw_render.alpha_push(mut c, alpha)
+    panel_glass(mut c, tray, 26.0, t, 1.0)
+    let track = track_col(t)
+    let ta = track_alpha(t)
+    let on_col = rw_core.mix(t.accent, t.ink, 0.18)
+    let card = rw_core.rect(tray.x + 14.0, tray.y + 14.0, tray.w - 28.0, 52.0)
+    rw_render.round_rect(mut c, card.x, card.y, card.w, card.h, 16.0, rw_core.with_a(track, ta * 0.80 * alpha))
+    rw_render.round_stroke(mut c, card.x + 0.5, card.y + 0.5, card.w - 1.0, card.h - 1.0, 15.5, 1.0, rw_core.with_a(t.ink, 0.09 * alpha))
+    glyph_clock(mut c, card.x + 22.0, card.y + 26.0, 1.0, rw_core.with_a(t.ink, 0.92 * alpha))
+    rw_render.text(mut c, card.x + 38.0, card.y + 10.0, 11.0, 2u8, rw_core.with_a(t.ink, 0.92 * alpha), "Local time", 0u8)
+    draw_local_clock(mut c, card.x + 38.0, card.y + 27.0, local_progress, rw_core.with_a(t.ink_dim, 0.72 * alpha))
+    let sb = rw_core.rect(card.x + card.w - 88.0, card.y + 12.0, 76.0, 28.0)
+    rw_render.round_rect(mut c, sb.x, sb.y, sb.w, sb.h, sb.h * 0.5, rw_core.with_a(on_col, 0.86 * alpha))
+    rw_render.round_stroke(mut c, sb.x + 0.5, sb.y + 0.5, sb.w - 1.0, sb.h - 1.0, sb.h * 0.5 - 0.5, 1.2, rw_core.rgba(1.0, 0.97, 0.93, 0.30 * alpha))
+    let label = if synced { "Synced" } else { "Sync" }
+    rw_render.text(mut c, sb.x + sb.w * 0.5, sb.y + sb.h * 0.5 - 5.6, 10.6, 2u8, rw_core.rgba(1.0, 0.985, 0.95, 0.96 * alpha), label, 1u8)
+    let _ = regions_push(mut regions, .LocalTimeCard, .SyncTime, card, true)
+    let c1 = rw_core.rect(tray.x + 14.0, tray.y + 76.0, tray.w - 28.0, 58.0)
+    rw_render.round_rect(mut c, c1.x, c1.y, c1.w, c1.h, 16.0, rw_core.with_a(track, ta * 0.80 * alpha))
+    rw_render.round_stroke(mut c, c1.x + 0.5, c1.y + 0.5, c1.w - 1.0, c1.h - 1.0, 15.5, 1.0, rw_core.with_a(t.ink, 0.09 * alpha))
+    rw_render.text(mut c, c1.x + 14.0, c1.y + 9.0, 11.0, 2u8, rw_core.with_a(t.ink, 0.92 * alpha), "Time speed", 0u8)
+    let speeds: [TimeSpeed; 4] = [.Paused, .Slow, .Normal, .Fast]
+    for i in 0..4u64 {
+        let s = speeds[i]
+        let r = time_speed_rect(tray, i)
+        let on = s == speed
+        if on {
+            rw_render.round_rect(mut c, r.x, r.y, r.w, r.h, r.h * 0.5, rw_core.with_a(on_col, 0.88 * alpha))
+            rw_render.round_stroke(mut c, r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, r.h * 0.5 - 0.5, 1.2, rw_core.rgba(1.0, 0.97, 0.93, 0.30 * alpha))
+        } else {
+            rw_render.round_rect(mut c, r.x, r.y, r.w, r.h, r.h * 0.5, rw_core.fade(t.plate, 0.55 * alpha))
+            rw_render.round_stroke(mut c, r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, r.h * 0.5 - 0.5, 1.0, rw_core.with_a(t.ink, 0.16 * alpha))
+        }
+        let name = speed_name(s)
+        let size: f32 = if r.w < 50.0 { 8.6 } else { 9.6 }
+        if on {
+            rw_render.text(mut c, r.x + r.w * 0.5, r.y + r.h * 0.5 - size * 0.56, size, 2u8, rw_core.rgba(1.0, 0.985, 0.95, 0.96 * alpha), name, 1u8)
+        } else {
+            rw_render.text(mut c, r.x + r.w * 0.5, r.y + r.h * 0.5 - size * 0.56, size, 1u8, rw_core.with_a(t.ink_dim, 0.72 * alpha), name, 1u8)
+        }
+        let _ = regions_push(mut regions, .TimeSpeedChip(s), .SetSpeed(s), r, true)
+    }
+    rw_render.alpha_pop(mut c)
+}

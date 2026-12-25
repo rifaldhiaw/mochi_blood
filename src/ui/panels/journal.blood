@@ -1,0 +1,70 @@
+// owns: journal tray panel: Mochi's Keepsakes book with category rows, gold pips, counts and wishes kept
+// reads: rw_save.Collect, rw_ui theme/widgets, rw_render.CmdBuf
+// writes: CmdBuf and Regions passed `mut` (plate + content only; no clickable slots)
+// invariants: each category shows exactly total_of(cat) pips; filled pips match count_of
+namespace rw_ui
+
+pub const CAT_NAMES: [str; 4] = ["Places", "Critters", "Snacks", "Playthings"]
+
+priv fn journal_row_rect(tray: rw_core.Rect, row: u64) -> rw_core.Rect {
+    rw_core.rect(tray.x + 16.0, tray.y + 48.0 + row.to_f32() * 36.0, tray.w - 32.0, 32.0)
+}
+
+priv fn draw_journal_row(mut c: rw_render.CmdBuf, tray: rw_core.Rect, cat_index: u64, label: str, mask: u32, total: u64, t: Theme, alpha: f32) {
+    let row = journal_row_rect(tray, cat_index)
+    rw_render.round_rect(mut c, row.x, row.y, row.w, row.h, 12.0, rw_core.with_a(track_col(t), track_alpha(t) * 0.45 * alpha))
+    let rcy = row.y + row.h * 0.5
+    rw_render.text(mut c, row.x + 12.0, rcy - 5.6, 10.6, 2u8, rw_core.with_a(t.ink, 0.92 * alpha), label, 0u8)
+    let done = rw_save.count_bits(mask, total)
+    let size: f32 = 10.0
+    let dw = num_width(done, size)
+    let tw = num_width(total, size)
+    let total_w = dw + 2.0 + tw
+    let cx = row.x + row.w - 10.0
+    let ink_soft = rw_core.with_a(t.ink_dim, 0.80 * alpha)
+    text_num(mut c, cx - total_w, rcy - 5.4, size, 1u8, ink_soft, done, 0u8)
+    rw_render.text(mut c, cx - total_w + dw + 1.0, rcy - 5.4, size, 1u8, ink_soft, "/", 0u8)
+    text_num(mut c, cx - tw, rcy - 5.4, size, 1u8, ink_soft, total, 0u8)
+    let gap_w: f32 = 13.0
+    let pip_r: f32 = 3.5
+    let span = (total - 1u64).to_f32() * gap_w
+    let pips_x = row.x + row.w - 56.0 - span
+    for i in 0..total {
+        let have = (mask & (1u32 << i.to_u32())) != 0u32
+        let px = pips_x + i.to_f32() * gap_w
+        if have {
+            rw_render.glow(mut c, px, rcy, 8.0, rw_core.with_a(t.gold, 0.22 * alpha))
+            rw_render.circle(mut c, px, rcy, pip_r, rw_core.with_a(t.gold, 0.94 * alpha))
+        } else {
+            rw_render.ring(mut c, px, rcy, pip_r, 1.3, rw_core.with_a(t.ink, 0.26 * alpha))
+        }
+    }
+}
+
+pub fn draw_journal(mut c: rw_render.CmdBuf, mut regions: Regions, tray: rw_core.Rect, t: Theme, collect: rw_save.Collect, kept: u32, alpha: f32) {
+    let _ = regions_push(mut regions, .PanelPlate, .Noop, tray, false)
+    rw_render.alpha_push(mut c, alpha)
+    panel_glass(mut c, tray, 26.0, t, 1.0)
+    let gold = t.gold
+    let ty = tray.y + 14.0
+    let cy = ty + 7.0
+    rw_render.glow(mut c, tray.x + 24.0, cy, 10.0, rw_core.with_a(gold, 0.28 * alpha))
+    rw_render.tri(mut c, tray.x + 24.0, cy - 5.4, tray.x + 22.2, cy, tray.x + 25.8, cy, rw_core.with_a(gold, 0.96 * alpha))
+    rw_render.tri(mut c, tray.x + 24.0, cy + 5.4, tray.x + 22.2, cy, tray.x + 25.8, cy, rw_core.with_a(gold, 0.96 * alpha))
+    rw_render.tri(mut c, tray.x + 18.6, cy, tray.x + 24.0, cy - 2.2, tray.x + 24.0, cy + 2.2, rw_core.with_a(gold, 0.86 * alpha))
+    rw_render.tri(mut c, tray.x + 29.4, cy, tray.x + 24.0, cy - 2.2, tray.x + 24.0, cy + 2.2, rw_core.with_a(gold, 0.86 * alpha))
+    rw_render.text(mut c, tray.x + 35.0, ty, 12.2, 2u8, rw_core.with_a(t.ink, 0.96 * alpha), "Mochi's Keepsakes", 0u8)
+    let kept_label = "Wishes kept"
+    let ks: f32 = 10.4
+    let kw = text_width(kept_label, ks, 1u8) + 4.0 + num_width(kept.to_u64(), ks)
+    let kx = tray.x + tray.w - 16.0 - kw
+    rw_render.text(mut c, kx, ty + 1.0, ks, 1u8, rw_core.with_a(gold, 0.92 * alpha), kept_label, 0u8)
+    text_num(mut c, kx + text_width(kept_label, ks, 1u8) + 4.0, ty + 1.0, ks, 1u8, rw_core.with_a(gold, 0.92 * alpha), kept.to_u64(), 0u8)
+    draw_journal_row(mut c, tray, 0u64, CAT_NAMES[0u64], rw_save.mask_of(collect, .Places), rw_save.total_of(.Places), t, alpha)
+    draw_journal_row(mut c, tray, 1u64, CAT_NAMES[1u64], rw_save.mask_of(collect, .Creatures), rw_save.total_of(.Creatures), t, alpha)
+    draw_journal_row(mut c, tray, 2u64, CAT_NAMES[2u64], rw_save.mask_of(collect, .Snacks), rw_save.total_of(.Snacks), t, alpha)
+    draw_journal_row(mut c, tray, 3u64, CAT_NAMES[3u64], rw_save.mask_of(collect, .Toys), rw_save.total_of(.Toys), t, alpha)
+    let foot = if rw_save.has_new(collect) { "New treasures are waiting in the book." } else { "Every day a wish, every wish a keepsake." }
+    rw_render.text(mut c, tray.x + tray.w * 0.5, tray.y + 192.0, 9.8, 1u8, rw_core.with_a(t.ink_dim, 0.72 * alpha), foot, 1u8)
+    rw_render.alpha_pop(mut c)
+}

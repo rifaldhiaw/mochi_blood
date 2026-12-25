@@ -1,0 +1,57 @@
+// owns: checks that every content enum value has non-empty copy and wishes label themselves
+// reads: rw_content (strings, wishes, items, creatures, spots, biomes)
+// writes: nothing
+// invariants: no enum value maps to an empty string
+namespace rw_content
+
+test "every biome, item, creature and spot has copy" {
+    let biomes: [Biome; 5] = [.City, .Meadow, .Grove, .Shore, .Aurora]
+    for b in biomes {
+        assert biome_name(b).len() > 0u64
+        assert biome_short(b).len() > 0u64
+        assert biome_tagline(b).len() > 0u64
+        assert forage_name(b).len() > 0u64 && pile_name(b).len() > 0u64
+        assert wish_friend_label(b).len() > 0u64 && wish_snack_label(b).len() > 0u64
+    }
+    let items: [ItemKind; 6] = [.Ball, .Berry, .Fire, .Feather, .Lantern, .Treat]
+    for k in items {
+        assert item_name(k).len() > 0u64
+        assert item_place_line(k).len() > 0u64
+        assert wish_gift_label(k).len() > 0u64
+    }
+    let critters: [CreatureKind; 5] = [.Pigeon, .Bunny, .Squirrel, .Crab, .Fox]
+    for c in critters { assert creature_name(c).len() > 0u64 }
+    let spots: [SpotKind; 7] = [.Den, .Warm, .Shelter, .View, .Toy, .Snack, .Hangout]
+    for s in spots {
+        assert spot_place_label(s).len() > 0u64
+        assert spot_book_name(s).len() > 0u64
+    }
+}
+
+test "tips, toasts and wish labels are always filled" {
+    let tips: [TipId; 6] = [.Move, .Wish, .Home, .Journal, .Goal, .Travel]
+    for t in tips {
+        assert tip_text(t, false).len() > 0u64
+        assert tip_text(t, true).len() > 0u64
+    }
+    let toasts: [Toast; 5] = [.Welcome, .WelcomeBack, .WishKept, .HomeTier, .Morning]
+    for t in toasts {
+        assert toast_text(t).len() > 0u64
+        assert toast_tag(t).len() > 0u64 || t == .Welcome
+    }
+    let w = wish_new()
+    assert wish_label(w, .City) == ""
+    w.active = true
+    w.kind = .Friend
+    assert wish_label(w, .City) == "Say hi to the Rain Pigeon"
+    w.kind = .Place
+    w.target_spot = .Warm
+    assert wish_label(w, .Meadow) == "Find a warm hearth"
+    w.kind = .Gift
+    w.target_item = .Fire
+    assert wish_label(w, .Shore) == "Light a campfire"
+    w.kind = .Snack
+    assert wish_label(w, .Grove) == "Nibble the Roasted Chestnut"
+    assert memory_caption().len() > 0u64 && memory_hint(true).len() > 0u64
+    assert goal_title(1u32).len() > 0u64 && goal_reward(2u32).len() > 0u64 && home_name(3u32).len() > 0u64
+}

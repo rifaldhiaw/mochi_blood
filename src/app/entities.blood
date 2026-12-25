@@ -1,0 +1,161 @@
+// owns: world interactions per frame: items/pickups/creatures/spot discovery, PetSense building, pet update, sleep/nest morning, fx, goals
+// reads: rw_app.Game, rw_content, rw_world, rw_pet, rw_player
+// writes: rw_app.Game passed `mut`; pushes cues/signals/toasts through the typed event queue
+// invariants: signal mapping happens at owners only; pet updates after world interactions; events drain before and after pet update
+namespace rw_app
+
+pub fn step_entities(mut g: Game, dt: f32, biome: rw_content.Biome) {
+    let p_now = g.player
+    let item_cues = rw_content.update_items(mut g.items, p_now, dt, g.clock.time, g.world.plats.view_of(), rw_world.GROUND_Y, biome)
+    for i in 0..item_cues.n { cue_push(mut g, item_cues.ids[i]) }
+    let picked = rw_content.collect_pickups(mut g.items, p_now.x, p_now.y)
+    for i in 0..picked.n {
+        handle_pickup(mut g, picked.items[i], biome, p_now.x, p_now.y)
+    }
+    let cout = rw_content.update_creatures(mut g.creatures, biome, p_now, dt, g.world.plats.view_of())
+    for i in 0..cout.cues.n { cue_push(mut g, cout.cues.ids[i]) }
+    if cout.greeted > 0u32 {
+        events_push(mut g.events, .PetSignal(.CreatureMet))
+        rw_player.fx_pet(mut g.fx)
+        let first = rw_save.note_creature(mut g.progress.collect, rw_content.kind_for_biome(biome))
+        if first { cue_push(mut g, .CollectNew) }
+        if rw_content.match_creature(g.wish) { keep_wish_at_nearest_creature(mut g, p_now.x, p_now.y) }
+    }
+    let discovered = rw_world.discover_near(mut g.spots, g.world.plats.view_of(), p_now.x, p_now.y)
+    if discovered.valid {
+        events_push(mut g.events, .PetSignal(.DiscoverSpot))
+        let first = rw_save.note_place(mut g.progress.collect, discovered.kind)
+        if first { cue_push(mut g, .CollectNew) }
+        if discovered.kind == .Hangout {
+            let _ = rw_content.spawn_at(mut g.creatures, biome, discovered.x, discovered.y, discovered.plat_x, discovered.plat_w)
+        }
+        if rw_content.match_spot(g.wish, discovered.kind) { keep_wish(mut g, discovered.x, discovered.y - 4.0) }
+    }
+    drain_events(mut g)
+}
+
+priv fn handle_pickup(mut g: Game, pickup: rw_content.Pickup, biome: rw_content.Biome, px: f32, py: f32) {
+    match pickup {
+        .Moth => events_push(mut g.events, .PetSignal(.EatMoth))
+        .Berry => events_push(mut g.events, .PetSignal(.EatBerry))
+        .Treat => events_push(mut g.events, .PetSignal(.EatTreat))
+        .Rustle => {
+            events_push(mut g.events, .PetSignal(.Rustle))
+            cue_push(mut g, .LeafRustle)
+        }
+        .Forage => {
+            events_push(mut g.events, .PetSignal(.EatForage))
+            let first = rw_save.note_snack(mut g.progress.collect, biome)
+            if first { cue_push(mut g, .CollectNew) }
+            if rw_content.match_forage(g.wish) { keep_wish(mut g, px, py + 8.0) }
+        }
+    }
+}
+
+priv fn keep_wish_at_nearest_creature(mut g: Game, px: f32, py: f32) {
+    let fx_x = px
+    let fx_y = py - 8.0
+    let mut_best_d: f32 = 1000000.0
+    for cr in g.creatures.list {
+        let ddx = cr.x - px
+        let ddy = cr.y - py
+        let dd = ddx * ddx + ddy * ddy
+        if dd < mut_best_d {
+            mut_best_d = dd
+            fx_x = cr.x
+            fx_y = cr.y - 8.0
+        }
+    }
+    keep_wish(mut g, fx_x, fx_y)
+}
+
+pub fn build_sense(g: Game, px: f32, py: f32, biome: rw_content.Biome) -> rw_pet.PetSense {
+    let nest_sp = rw_world.nest_spot(g.spots)
+    let watching = g.flow.watch
+    let intent = if watching { g.flow.watch_intent } else { rw_pet.Intent.Roam }
+    let friend = rw_content.nearest_friend(g.creatures, px, py, 700.0)
+    let wc = wish_cue(g, px, py)
+    let explore_spot = if intent == .Stay || intent == .Nap {
+        rw_content.spot_none()
+    } else if rw_content.wish_seekable(g.wish) && wc.valid {
+        rw_content.Spot { valid: true, kind: .View, x: wc.x, y: wc.y, plat_x: wc.x, plat_y: wc.y, plat_w: 0.0, id: 0u64 }
+    } else {
+        pick_explore_or_friend(g, px, py, biome, friend.valid, friend.x, friend.y)
+    }
+    let rest_spot = rw_world.pick_rest_spot(g.spots, g.world.plats.view_of(), biome, px, py)
+    let is_night = rw_content.is_night(clock_period(g.clock))
+    let s0 = rw_pet.sense_new(is_night, g.fx.idle_time)
+    let s1 = rw_pet.sense_with_spots(s0, nest_sp, explore_spot, rest_spot)
+    let s2 = rw_pet.sense_with_intent(s1, intent)
+    let s3 = rw_pet.sense_with_weather(s2, rw_content.weather_is_wet(biome))
+    rw_pet.sense_with_friend(s3, friend.valid, friend.x, friend.y)
+}
+
+priv fn pick_explore_or_friend(g: Game, px: f32, py: f32, biome: rw_content.Biome, has_friend: bool, fx: f32, fy: f32) -> rw_content.Spot {
+    let spot_t = rw_world.pick_explore_target(g.spots, g.world.plats.view_of(), biome, px, py)
+    if !has_friend { return spot_t }
+    let fdx = fx - px
+    let fdy = fy - py
+    let fd = fdx * fdx + fdy * fdy
+    let sd = if spot_t.valid {
+        let sdx = spot_t.x - px
+        let sdy = spot_t.y - py
+        sdx * sdx + sdy * sdy
+    } else {
+        1000000000.0
+    }
+    if fd < sd {
+        rw_content.Spot { valid: true, kind: .Hangout, x: fx, y: fy, plat_x: fx, plat_y: fy, plat_w: 0.0, id: 0u64 }
+    } else {
+        spot_t
+    }
+}
+
+pub fn step_pet(mut g: Game, dt: f32, inp: rw_host.InputFrame, sense: rw_pet.PetSense, biome: rw_content.Biome) {
+    let watching = g.flow.watch
+    let was_asleep = g.pet.state == .Sleep
+    let steer_pet = inp.steer_active && !watching && !memory_active(g.flow)
+    let p_mut = g.player
+    let pout = rw_pet.update_pet(mut g.pet, mut p_mut, steer_pet, dt, g.world, g.items, sense)
+    for i in 0..pout.cues.n { cue_push(mut g, pout.cues.ids[i]) }
+    if pout.cuddled { rw_player.fx_pet(mut g.fx) }
+    g.player = p_mut
+    step_sleep(mut g, dt, was_asleep, biome)
+    let fxout = rw_player.fx_update(mut g.fx, p_mut, g.pet.mood, dt)
+    for i in 0..fxout.cues.n { cue_push(mut g, fxout.cues.ids[i]) }
+    step_goals(mut g)
+    drain_events(mut g)
+}
+
+priv fn step_sleep(mut g: Game, dt: f32, was_asleep: bool, biome: rw_content.Biome) {
+    let p = g.player
+    let asleep_now = g.pet.state == .Sleep
+    if !was_asleep && asleep_now {
+        let outcome = rw_world.note_sleep_near(mut g.spots, g.world.plats.view_of(), p.x, p.y)
+        if outcome == .NestFormed {
+            events_push(mut g.events, .PetSignal(.NestSleep))
+        }
+    }
+    let _ = biome
+    let is_night = rw_content.is_night(clock_period(g.clock))
+    if asleep_now && is_night && rw_world.at_nest(g.spots, p.x, p.y) {
+        let night_key = rw_content.wish_day_count(g.wish) + 1u64
+        if g.flow.tomorrow_timer <= 0.0 && g.flow.tomorrow_day != night_key {
+            g.flow.tomorrow_day = night_key
+            g.flow.tomorrow_timer = TOMORROW_CARD_TIME
+        }
+        g.flow.nest_morning_timer += dt
+        if g.flow.nest_morning_timer >= NEST_MORNING_SLEEP {
+            g.flow.nest_morning_timer = 0.0
+            g.flow.tomorrow_timer = 0.0
+            g.clock.progress = MORNING_PROGRESS
+            g.clock.synced = false
+            events_push(mut g.events, .PetSignal(.WakeUp))
+            events_push(mut g.events, .Toast(.Morning))
+            rw_player.fx_hop(mut g.fx)
+            rw_player.fx_pet(mut g.fx)
+        }
+    } else {
+        g.flow.nest_morning_timer = 0.0
+    }
+}

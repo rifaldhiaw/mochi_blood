@@ -1,0 +1,24 @@
+// owns: checks that the items panel registers one focusable slot per item kind
+// reads: rw_ui (items panel)
+// writes: nothing
+// invariants: six ItemSlot regions with SelectItem actions in row order
+namespace rw_ui
+
+test "items panel registers six selectable slots" {
+    let c = rw_render.cmd_new(8192u64)
+    let r = regions_empty()
+    let t = theme_for(rw_content.palette_at(0.5))
+    let tray = tray_rect(rw_core.rect(0.0, 0.0, 960.0, 600.0))
+    draw_items(mut c, mut r, tray, t, .Some(.Fire), 0.5, 1.0)
+    assert r.n == 7u64
+    let mut_focusable = 0u64
+    for i in 0..r.n {
+        let reg = r.list[i]
+        if reg.focusable {
+            mut_focusable += 1u64
+            assert reg.action is .SelectItem(k) && k == rw_content.item_from_row(mut_focusable - 1u64)
+        }
+    }
+    assert mut_focusable == 6u64
+    assert rw_render.cmd_count(c) > 20u64
+}

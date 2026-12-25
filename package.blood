@@ -1,0 +1,21 @@
+Package {
+    name: "mochi_blood"
+    version: "0.1.0"
+    src: "."
+    toolchain: "0.0.22"
+    ffi: Ffi {
+        symbols: [
+            "open_game",
+            "close_game",
+            "set_view",
+            "push_input",
+            "frame",
+            "profile_save",
+            "profile_load",
+            "audio_state",
+            "audio_scene",
+            "take_audio",
+            "state_hash",
+        ]
+    }
+}

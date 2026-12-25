@@ -1,0 +1,115 @@
+// owns: World container: 24-chunk LRU cache of hash-seeded chunks, flattened sorted platform list and its bucket grid
+// reads: rw_world chunk_gen, rw_core.grid, rw_content biomes
+// writes: World (cache, flattened platforms, grid) passed `mut`
+// invariants: the three chunks around the player are always loaded; flattened plats are sorted by x with x+w non-decreasing
+namespace rw_world
+
+pub const CHUNK_CACHE: u64 = 24u64
+pub const MAX_LOADED: u64 = 48u64
+
+pub struct World {
+    seed: u64
+    cache: [Chunk; 24]
+    used: [bool; 24]
+    ticks: [u64; 24]
+    tick: u64
+    center: i64
+    has_center: bool
+    plats: Vec<Platform>
+    grid: rw_core.Grid
+    min_x: f32
+    max_x: f32
+    min_y: f32
+    max_y: f32
+}
+
+pub fn world_new(seed: u64) -> World {
+    let blank = chunk_blank()
+    let w = World {
+        seed
+        cache: [blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank, blank]
+        used: [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+        ticks: [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+        tick: 0u64
+        center: 0i64
+        has_center: false
+        plats: Vec.with_capacity<Platform>(MAX_LOADED)
+        grid: rw_core.grid_empty()
+        min_x: 0.0
+        max_x: 1.0
+        min_y: GROUND_Y
+        max_y: GROUND_Y
+    }
+    w
+}
+
+priv fn cache_find(w: World, cx: i64) -> u64 {
+    for i in 0..CHUNK_CACHE {
+        if w.used[i] && w.cache[i].cx == cx { return i }
+    }
+    CHUNK_CACHE
+}
+
+priv fn cache_get(mut w: World, cx: i64) -> u64 {
+    let found = cache_find(w, cx)
+    if found < CHUNK_CACHE {
+        w.ticks[found] = w.tick
+        return found
+    }
+    let mut_slot: u64 = for i in 0..CHUNK_CACHE {
+        if !w.used[i] { break i }
+    } else { CHUNK_CACHE }
+    if mut_slot >= CHUNK_CACHE {
+        mut_slot = 0u64
+        let mut_best = w.ticks[0u64]
+        for i in 1..CHUNK_CACHE {
+            if w.ticks[i] < mut_best {
+                mut_best = w.ticks[i]
+                mut_slot = i
+            }
+        }
+    }
+    w.cache[mut_slot] = chunk_gen(w.seed, cx)
+    w.used[mut_slot] = true
+    w.ticks[mut_slot] = w.tick
+    mut_slot
+}
+
+priv fn rebuild(mut w: World) {
+    w.plats.clear()
+    w.min_y = GROUND_Y
+    w.max_y = GROUND_Y
+    let mut_first = true
+    for ci in 0..3u64 {
+        let cx = w.center - 1i64 + ci.to_i64()
+        let slot = cache_get(mut w, cx)
+        let c = w.cache[slot]
+        for k in 0..c.n {
+            let p = c.plats[k]
+            w.plats.push(p)
+            if mut_first || p.x < w.min_x { w.min_x = p.x }
+            if mut_first { w.max_x = p.x + p.w } else if p.x + p.w > w.max_x { w.max_x = p.x + p.w }
+            if p.y < w.min_y { w.min_y = p.y }
+            if p.y > w.max_y { w.max_y = p.y }
+            mut_first = false
+        }
+    }
+    w.grid = rw_core.grid_build(w.plats.view_of(), w.min_x, w.max_x - w.min_x, { p => p.x }, { p => p.w })
+}
+
+// Loads the chunks around px; returns true when the loaded set changed (grid rebuilt).
+pub fn world_update(mut w: World, px: f32) -> bool {
+    let cx = rw_content.chunk_of_x(px)
+    if w.has_center && cx == w.center {
+        return false
+    }
+    w.tick += 1u64
+    w.center = cx
+    w.has_center = true
+    rebuild(mut w)
+    true
+}
+
+pub fn world_ready(w: World) -> bool { w.has_center }
+
+pub fn world_lowest_y(w: World) -> f32 { w.max_y }

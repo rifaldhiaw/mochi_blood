@@ -1,0 +1,27 @@
+// owns: pure checks for spot kinds, weights and the deterministic home den
+// reads: rw_content (spots, biomes)
+// writes: nothing
+// invariants: spot_for_rect is pure; home rect always yields a den
+namespace rw_content
+
+test "home rect yields a den at the start spot" {
+    let s = spot_for_rect(-700.0, 450.0, 1600.0, .City, true)
+    assert s.valid && s.kind == SpotKind.Den
+    assert s.x == 80.0 && s.y == 450.0
+    assert spot_for_rect(-700.0, 450.0, 1600.0, .City, true).id == s.id
+    let tiny = spot_for_rect(0.0, 0.0, 100.0, .City, false)
+    assert !tiny.valid
+}
+
+test "spots are deterministic per rect and biome" {
+    let a = spot_for_rect(100.0, 400.0, 380.0, .Meadow, false)
+    let b = spot_for_rect(100.0, 400.0, 380.0, .Meadow, false)
+    assert a.valid == b.valid && a.id == b.id && a.kind == b.kind && a.x == b.x
+    if a.valid {
+        assert a.x > 100.0 + 80.0 && a.x < 480.0 - 80.0
+        assert a.id % 2u64 == 1u64
+    }
+    assert spot_cozy(SpotKind.Den) && spot_cozy(SpotKind.Warm) && spot_cozy(SpotKind.Shelter)
+    assert !spot_cozy(SpotKind.View) && !spot_cozy(SpotKind.Hangout)
+    assert spot_from_index(spot_index(SpotKind.Snack)) == SpotKind.Snack
+}

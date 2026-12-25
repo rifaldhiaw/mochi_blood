@@ -1,0 +1,297 @@
+// owns: detailed world item art: fires (camp), lanterns, berries, yarn balls, feathers, moon cookies, biome forage, leaf piles with burst scatter and glowing moths
+// reads: rw_content.Items (moths, berries, balls, fires, lanterns, feathers, treats, forage, piles), camera, palette, time
+// writes: CmdBuf passed `mut`
+// invariants: culls items outside the stage; deterministic per entity; no allocations
+namespace rw_render
+
+pub fn draw_items(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera, pal: rw_content.Palette, time: f32) {
+    draw_moths(mut c, items, cam, pal, time)
+    draw_fires(mut c, items, cam, pal, time)
+    draw_lanterns(mut c, items, cam, pal, time)
+    draw_berries(mut c, items, cam)
+    draw_balls(mut c, items, cam)
+    draw_feathers(mut c, items, cam)
+    draw_treats(mut c, items, cam)
+    draw_forage(mut c, items, cam, time)
+    draw_piles(mut c, items, cam, time)
+}
+
+priv fn draw_moths(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera, pal: rw_content.Palette, time: f32) {
+    let glow = rw_core.clampf(1.2 - pal.ambient, 0.2, 1.0)
+    let cyan = rw_core.rgb(0.094, 1.0, 1.0)
+    let wing_col = rw_core.rgb(0.698, 0.922, 0.949)
+    for m in items.moths {
+        let sx = rw_player.cam_to_stage_x(cam, m.x)
+        let sy = rw_player.cam_to_stage_y(cam, m.y)
+        if sx < -100.0 || sx > 1060.0 || sy < -100.0 || sy > 700.0 { continue }
+        rw_render.glow(mut c, sx, sy, 26.0 * glow, rw_core.rgba(cyan.r, cyan.g, cyan.b, 0.15 * glow))
+        rw_render.glow(mut c, sx, sy, 12.0 * glow, rw_core.rgba(cyan.r, cyan.g, cyan.b, 0.46 * glow))
+        rw_render.circle(mut c, sx, sy, 1.4 * glow, rw_core.rgba(1.0, 1.0, 1.0, 0.9 * glow))
+        let wing_angle = std.f32.sin(time * 50.0 + m.wiggle_phase) * 0.8
+        let tilt = rw_core.clampf(m.vx * 0.005, -0.5, 0.5)
+        rw_render.push_xform(mut c, sx, sy, tilt, 1.0, 1.0)
+        rw_render.push_xform(mut c, 0.0, 0.0, wing_angle, 1.0, 1.0)
+        rw_render.ellipse(mut c, 4.0, -3.0, 3.0, 1.5, rw_core.rgba(wing_col.r, wing_col.g, wing_col.b, 0.6 * glow))
+        rw_render.pop(mut c)
+        rw_render.push_xform(mut c, 0.0, 0.0, -wing_angle, 1.0, 1.0)
+        rw_render.ellipse(mut c, -4.0, -3.0, 3.0, 1.5, rw_core.rgba(wing_col.r, wing_col.g, wing_col.b, 0.6 * glow))
+        rw_render.pop(mut c)
+        rw_render.pop(mut c)
+    }
+}
+
+priv fn draw_fires(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera, pal: rw_content.Palette, time: f32) {
+    for fire in items.fires {
+        let sx = rw_player.cam_to_stage_x(cam, fire.x)
+        let sy = rw_player.cam_to_stage_y(cam, fire.y)
+        if sx < -180.0 || sx > 1140.0 || sy < -120.0 || sy > 720.0 { continue }
+        draw_camp(mut c, sx, sy, time, pal.ambient)
+    }
+}
+
+priv fn draw_berries(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera) {
+    let blue = rw_core.rgb(0.35, 0.56, 1.0)
+    let deep = rw_core.rgb(0.24, 0.40, 0.90)
+    let leaf = rw_core.rgb(0.56, 0.86, 0.62)
+    for b in items.berries {
+        if b.abyssal { continue }
+        let sx = rw_player.cam_to_stage_x(cam, b.x)
+        let sy = rw_player.cam_to_stage_y(cam, b.y)
+        if sx < -20.0 || sx > 980.0 || sy < -20.0 || sy > 620.0 { continue }
+        let alpha = if b.life < 1.0 { rw_core.clamp01(b.life) } else { 1.0 }
+        rw_render.glow(mut c, sx, sy, 16.0, rw_core.rgba(blue.r, blue.g, blue.b, 0.22 * alpha))
+        rw_render.circle(mut c, sx, sy - 1.0, 4.4, rw_core.with_a(blue, alpha))
+        rw_render.circle(mut c, sx - 3.4, sy + 3.0, 3.3, rw_core.with_a(deep, alpha))
+        rw_render.circle(mut c, sx + 3.4, sy + 3.0, 3.3, rw_core.with_a(blue, alpha))
+        rw_render.circle(mut c, sx - 1.4, sy - 2.2, 1.4, rw_core.rgba(1.0, 1.0, 1.0, 0.68 * alpha))
+        rw_render.ellipse(mut c, sx + 2.6, sy - 6.4, 2.8, 1.4, rw_core.rgba(leaf.r, leaf.g, leaf.b, 0.9 * alpha))
+    }
+}
+
+priv fn draw_balls(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera) {
+    let red = rw_core.rgb(1.0, 0.36, 0.44)
+    let dark = rw_core.rgb(0.70, 0.18, 0.27)
+    for b in items.balls {
+        let sx = rw_player.cam_to_stage_x(cam, b.x)
+        let sy = rw_player.cam_to_stage_y(cam, b.y)
+        if sx < -30.0 || sx > 990.0 || sy < -30.0 || sy > 630.0 { continue }
+        let alpha = if b.life < 2.0 { rw_core.clamp01(b.life / 2.0) } else { 1.0 }
+        rw_render.glow(mut c, sx, sy, 22.0, rw_core.rgba(red.r, red.g, red.b, 0.28 * alpha))
+        rw_render.circle(mut c, sx, sy, 8.4, rw_core.with_a(red, alpha))
+        rw_render.line(mut c, sx - 6.2, sy - 2.6, sx + 6.2, sy - 2.6, 1.4, rw_core.rgba(dark.r, dark.g, dark.b, 0.55 * alpha))
+        rw_render.line(mut c, sx - 5.0, sy + 3.2, sx + 5.0, sy + 3.2, 1.4, rw_core.rgba(dark.r, dark.g, dark.b, 0.48 * alpha))
+        rw_render.circle(mut c, sx - 3.0, sy - 3.2, 2.6, rw_core.rgba(1.0, 1.0, 1.0, 0.62 * alpha))
+    }
+}
+
+priv fn draw_lanterns(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera, pal: rw_content.Palette, time: f32) {
+    let brightness = rw_core.clampf(1.5 - pal.ambient * 1.35, 0.35, 1.0)
+    let amber = rw_core.rgb(1.0, 0.80, 0.42)
+    let warm = rw_core.rgb(1.0, 0.96, 0.78)
+    let iron = rw_core.rgb(0.20, 0.21, 0.30)
+    for lan in items.lanterns {
+        let sx = rw_player.cam_to_stage_x(cam, lan.x)
+        let sy = rw_player.cam_to_stage_y(cam, lan.y)
+        if sx < -140.0 || sx > 1100.0 || sy < -120.0 || sy > 720.0 { continue }
+        let sway = std.f32.sin(time * 1.6 + lan.x * 0.05) * 2.4
+        let bx = sx + sway
+        let flick = 0.86 + 0.14 * std.f32.sin(time * 7.0 + lan.x * 0.11)
+        rw_render.line(mut c, sx, sy, sx, sy - 50.0, 3.0, rw_core.rgba(iron.r, iron.g, iron.b, 0.95))
+        rw_render.ellipse(mut c, sx, sy - 1.0, 7.0, 2.6, rw_core.rgba(iron.r, iron.g, iron.b, 0.85))
+        rw_render.line(mut c, sx, sy - 50.0, bx, sy - 46.0, 2.2, rw_core.rgba(iron.r, iron.g, iron.b, 0.95))
+        rw_render.line(mut c, bx, sy - 46.0, bx, sy - 38.0, 1.6, rw_core.rgba(iron.r, iron.g, iron.b, 0.85))
+        rw_render.glow(mut c, bx, sy - 24.0, 86.0 * brightness * flick, rw_core.rgba(amber.r, amber.g, amber.b, 0.11 * brightness))
+        rw_render.glow(mut c, bx, sy - 24.0, 38.0 * brightness * flick, rw_core.rgba(amber.r, amber.g, amber.b, 0.24 * brightness))
+        rw_render.round_rect(mut c, bx - 8.2, sy - 38.4, 16.4, 4.2, 2.1, iron)
+        rw_render.round_rect(mut c, bx - 6.6, sy - 34.6, 13.2, 16.2, 5.2, rw_core.with_a(amber, 0.92))
+        rw_render.ellipse(mut c, bx, sy - 25.4, 4.0, 5.8 * flick, rw_core.rgba(warm.r, warm.g, warm.b, 0.96))
+        rw_render.round_rect(mut c, bx - 8.2, sy - 19.0, 16.4, 4.2, 2.1, iron)
+        rw_render.circle(mut c, bx, sy - 17.0, 1.5, rw_core.rgba(warm.r, warm.g, warm.b, 0.85 * brightness))
+    }
+}
+
+priv fn draw_feathers(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera) {
+    let vane = rw_core.rgb(0.94, 0.97, 1.0)
+    let shaft = rw_core.rgb(0.64, 0.74, 0.94)
+    let tip = rw_core.rgb(0.36, 0.48, 0.80)
+    for fe in items.feathers {
+        let sx = rw_player.cam_to_stage_x(cam, fe.x)
+        let sy = rw_player.cam_to_stage_y(cam, fe.y)
+        if sx < -40.0 || sx > 1000.0 || sy < -40.0 || sy > 640.0 { continue }
+        let alpha = if fe.life < 2.0 { rw_core.clamp01(fe.life / 2.0) } else { 1.0 }
+        let tilt = if fe.on_ground { 1.05 } else { std.f32.sin(fe.phase) * 0.55 }
+        rw_render.glow(mut c, sx, sy, 18.0, rw_core.rgba(vane.r, vane.g, vane.b, 0.16 * alpha))
+        rw_render.push_xform(mut c, sx, sy, tilt, 1.0, 1.0)
+        rw_render.line(mut c, 0.0, 6.0, 0.0, -12.0, 1.5, rw_core.rgba(shaft.r, shaft.g, shaft.b, 0.95 * alpha))
+        rw_render.ellipse(mut c, 0.0, -6.0, 4.4, 6.6, rw_core.rgba(vane.r, vane.g, vane.b, 0.94 * alpha))
+        rw_render.ellipse(mut c, 1.6, -8.2, 2.2, 3.2, rw_core.rgba(tip.r, tip.g, tip.b, 0.55 * alpha))
+        rw_render.line(mut c, -3.8, -4.0, 3.8, -6.2, 1.2, rw_core.rgba(shaft.r, shaft.g, shaft.b, 0.55 * alpha))
+        rw_render.pop(mut c)
+    }
+}
+
+priv fn draw_treats(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera) {
+    let gold = rw_core.rgb(1.0, 0.84, 0.44)
+    let rim = rw_core.rgb(0.84, 0.58, 0.26)
+    let cream = rw_core.rgb(1.0, 0.96, 0.78)
+    for t in items.treats {
+        let sx = rw_player.cam_to_stage_x(cam, t.x)
+        let sy = rw_player.cam_to_stage_y(cam, t.y)
+        if sx < -24.0 || sx > 984.0 || sy < -24.0 || sy > 624.0 { continue }
+        let alpha = if t.life < 2.0 { rw_core.clamp01(t.life / 2.0) } else { 1.0 }
+        rw_render.glow(mut c, sx, sy, 17.0, rw_core.rgba(gold.r, gold.g, gold.b, 0.24 * alpha))
+        rw_render.circle(mut c, sx, sy, 6.3, rw_core.with_a(gold, alpha))
+        rw_render.ring(mut c, sx, sy, 6.0, 1.3, rw_core.rgba(rim.r, rim.g, rim.b, 0.85 * alpha))
+        rw_render.circle(mut c, sx - 0.8, sy - 0.2, 2.9, rw_core.rgba(cream.r, cream.g, cream.b, 0.92 * alpha))
+        rw_render.circle(mut c, sx + 0.5, sy - 1.1, 2.5, rw_core.with_a(gold, alpha))
+        rw_render.circle(mut c, sx - 2.6, sy - 3.2, 1.3, rw_core.rgba(1.0, 1.0, 1.0, 0.62 * alpha))
+    }
+}
+
+priv fn draw_forage_meadow(mut c: CmdBuf, sx: f32, sy: f32, alpha: f32) {
+    let red = rw_core.rgb(1.0, 0.36, 0.36)
+    let deep = rw_core.rgb(0.78, 0.18, 0.24)
+    let leaf = rw_core.rgb(0.48, 0.82, 0.46)
+    rw_render.glow(mut c, sx, sy, 18.0, rw_core.rgba(red.r, red.g, red.b, 0.22 * alpha))
+    rw_render.circle(mut c, sx, sy, 6.4, rw_core.with_a(red, alpha))
+    rw_render.ellipse(mut c, sx + 1.6, sy + 1.8, 4.4, 3.8, rw_core.rgba(deep.r, deep.g, deep.b, 0.72 * alpha))
+    rw_render.line(mut c, sx, sy - 5.6, sx + 1.2, sy - 9.0, 1.5, rw_core.rgba(0.46, 0.32, 0.22, 0.9 * alpha))
+    rw_render.ellipse(mut c, sx + 4.2, sy - 8.0, 3.0, 1.6, rw_core.rgba(leaf.r, leaf.g, leaf.b, 0.92 * alpha))
+    rw_render.circle(mut c, sx - 2.4, sy - 2.6, 1.5, rw_core.rgba(1.0, 1.0, 1.0, 0.62 * alpha))
+}
+
+priv fn draw_forage_grove(mut c: CmdBuf, sx: f32, sy: f32, alpha: f32) {
+    let nut = rw_core.rgb(0.62, 0.34, 0.18)
+    let tan = rw_core.rgb(0.86, 0.66, 0.42)
+    let cap = rw_core.rgb(0.42, 0.24, 0.14)
+    rw_render.glow(mut c, sx, sy, 18.0, rw_core.rgba(tan.r, tan.g, tan.b, 0.20 * alpha))
+    rw_render.circle(mut c, sx, sy + 0.6, 6.2, rw_core.with_a(nut, alpha))
+    rw_render.ellipse(mut c, sx, sy + 3.6, 4.8, 3.2, rw_core.rgba(tan.r, tan.g, tan.b, 0.92 * alpha))
+    rw_render.tri(mut c, sx - 4.2, sy - 3.0, sx + 4.2, sy - 3.0, sx, sy - 8.4, rw_core.rgba(cap.r, cap.g, cap.b, 0.95 * alpha))
+    rw_render.circle(mut c, sx - 2.2, sy - 0.6, 1.3, rw_core.rgba(1.0, 0.96, 0.88, 0.55 * alpha))
+}
+
+priv fn draw_forage_shore(mut c: CmdBuf, sx: f32, sy: f32, alpha: f32) {
+    let husk = rw_core.rgb(0.54, 0.36, 0.24)
+    let milk = rw_core.rgb(0.96, 0.92, 0.84)
+    let leaf = rw_core.rgb(0.38, 0.74, 0.46)
+    rw_render.glow(mut c, sx, sy, 18.0, rw_core.rgba(milk.r, milk.g, milk.b, 0.20 * alpha))
+    rw_render.circle(mut c, sx, sy, 6.6, rw_core.with_a(husk, alpha))
+    rw_render.circle(mut c, sx - 2.2, sy - 1.4, 1.2, rw_core.rgba(0.28, 0.18, 0.12, 0.9 * alpha))
+    rw_render.circle(mut c, sx + 1.4, sy - 1.8, 1.2, rw_core.rgba(0.28, 0.18, 0.12, 0.9 * alpha))
+    rw_render.circle(mut c, sx - 0.4, sy + 1.8, 1.2, rw_core.rgba(0.28, 0.18, 0.12, 0.9 * alpha))
+    rw_render.ellipse(mut c, sx + 3.8, sy - 6.4, 3.6, 1.7, rw_core.rgba(leaf.r, leaf.g, leaf.b, 0.9 * alpha))
+    rw_render.circle(mut c, sx - 3.4, sy - 3.4, 1.4, rw_core.rgba(1.0, 0.98, 0.90, 0.58 * alpha))
+}
+
+priv fn draw_forage_aurora(mut c: CmdBuf, sx: f32, sy: f32, alpha: f32, time: f32, x: f32) {
+    let ice = rw_core.rgb(0.62, 0.86, 1.0)
+    let pale = rw_core.rgb(0.90, 0.97, 1.0)
+    let pulse = 0.82 + 0.18 * std.f32.sin(time * 3.2 + x * 0.1)
+    rw_render.glow(mut c, sx, sy, 19.0 * pulse, rw_core.rgba(ice.r, ice.g, ice.b, 0.24 * alpha))
+    rw_render.circle(mut c, sx - 2.8, sy + 1.6, 4.2, rw_core.with_a(ice, alpha))
+    rw_render.circle(mut c, sx + 2.8, sy + 1.8, 4.0, rw_core.with_a(ice, alpha))
+    rw_render.circle(mut c, sx, sy - 3.2, 4.4, rw_core.with_a(pale, alpha))
+    rw_render.circle(mut c, sx - 1.4, sy - 4.4, 1.4, rw_core.rgba(1.0, 1.0, 1.0, 0.8 * alpha))
+}
+
+priv fn draw_forage_city(mut c: CmdBuf, sx: f32, sy: f32, alpha: f32) {
+    let crust = rw_core.rgb(0.86, 0.58, 0.28)
+    let gold = rw_core.rgb(1.0, 0.82, 0.46)
+    let salt = rw_core.rgb(1.0, 0.97, 0.88)
+    rw_render.glow(mut c, sx, sy, 18.0, rw_core.rgba(gold.r, gold.g, gold.b, 0.22 * alpha))
+    rw_render.ring(mut c, sx - 2.4, sy - 1.0, 4.0, 2.2, rw_core.with_a(crust, alpha))
+    rw_render.ring(mut c, sx + 2.6, sy + 1.4, 3.8, 2.2, rw_core.with_a(crust, alpha))
+    rw_render.line(mut c, sx - 4.4, sy - 4.2, sx + 4.0, sy + 3.8, 2.0, rw_core.rgba(gold.r, gold.g, gold.b, 0.92 * alpha))
+    rw_render.circle(mut c, sx - 3.6, sy - 3.2, 0.9, rw_core.rgba(salt.r, salt.g, salt.b, 0.85 * alpha))
+    rw_render.circle(mut c, sx + 3.4, sy + 0.4, 0.9, rw_core.rgba(salt.r, salt.g, salt.b, 0.85 * alpha))
+}
+
+priv fn draw_forage(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera, time: f32) {
+    for f in items.forage {
+        let sx = rw_player.cam_to_stage_x(cam, f.x)
+        let sy = rw_player.cam_to_stage_y(cam, f.y)
+        if sx < -24.0 || sx > 984.0 || sy < -24.0 || sy > 624.0 { continue }
+        let alpha = if f.life < 2.0 { rw_core.clamp01(f.life / 2.0) } else { 1.0 }
+        match f.biome {
+            .Meadow => draw_forage_meadow(mut c, sx, sy, alpha),
+            .Grove => draw_forage_grove(mut c, sx, sy, alpha),
+            .Shore => draw_forage_shore(mut c, sx, sy, alpha),
+            .Aurora => draw_forage_aurora(mut c, sx, sy, alpha, time, f.x),
+            .City => draw_forage_city(mut c, sx, sy, alpha),
+        }
+    }
+}
+
+priv fn draw_leaf(mut c: CmdBuf, x: f32, y: f32, rot: f32, len: f32, wid: f32, col: rw_core.Color, vein: rw_core.Color, alpha: f32) {
+    let tip = -len * 0.5
+    let base = len * 0.5
+    let blade = wid * 0.92
+    rw_render.push_xform(mut c, x, y, rot, 1.0, 1.0)
+    rw_render.quad(mut c, 0.0, base, -wid * 1.5, 0.0, 0.0, tip, blade, rw_core.rgba(col.r, col.g, col.b, alpha))
+    rw_render.quad(mut c, 0.0, base, wid * 1.5, 0.0, 0.0, tip, blade, rw_core.rgba(col.r, col.g, col.b, alpha))
+    rw_render.line(mut c, 0.0, base * 0.72, 0.0, tip * 0.86, 1.0, rw_core.rgba(vein.r, vein.g, vein.b, alpha * 0.55))
+    rw_render.pop(mut c)
+}
+
+priv fn pile_color(b: rw_content.Biome) -> rw_core.Color {
+    match b {
+        .Meadow => rw_core.rgb(0.98, 0.72, 0.82)
+        .Grove => rw_core.rgb(0.90, 0.54, 0.20)
+        .Shore => rw_core.rgb(0.30, 0.62, 0.50)
+        .Aurora => rw_core.rgb(0.90, 0.95, 1.0)
+        .City => rw_core.rgb(0.64, 0.44, 0.24)
+    }
+}
+
+priv fn draw_piles(mut c: CmdBuf, items: rw_content.Items, cam: rw_player.Camera, time: f32) {
+    for pile in items.piles {
+        let sx = rw_player.cam_to_stage_x(cam, pile.x)
+        let sy = rw_player.cam_to_stage_y(cam, pile.y)
+        if sx < -90.0 || sx > 1050.0 || sy < -90.0 || sy > 690.0 { continue }
+        let light = pile_color(pile.biome)
+        let dark = rw_core.mix(light, rw_core.rgb(0.12, 0.10, 0.16), 0.42)
+        let vein = rw_core.mix(light, rw_core.rgb(0.08, 0.06, 0.10), 0.62)
+        if pile.scatter > 0.0 {
+            let sec = pile.scatter
+            let u = rw_core.clamp01(sec / rw_content.PILE_BURST_TIME)
+            let alpha = rw_core.clamp01((1.0 - u) * 1.8)
+            if u < 0.22 {
+                rw_render.glow(mut c, sx, sy - 2.0, 26.0 + u * 90.0, rw_core.rgba(light.r, light.g, light.b, (0.22 - u) * 1.5))
+            }
+            for k in 0..11u64 {
+                let h1 = rw_core.hash01(pile.seed + k * 37u64 + 11u64)
+                let h2 = rw_core.hash01(pile.seed + k * 53u64 + 29u64)
+                let h3 = rw_core.hash01(pile.seed + k * 71u64 + 47u64)
+                let side = if h1 > 0.5 { 1.0 } else { -1.0 }
+                let vx = side * (40.0 + h1 * 170.0)
+                let vy = -(120.0 + h2 * 130.0)
+                let ph = h3 * 6.28
+                let flutter = std.f32.sin(sec * 10.0 + ph) * (6.0 + h2 * 8.0) * rw_core.clamp01(sec * 3.0)
+                let px = sx + vx * sec + flutter
+                let py = sy + vy * sec + 300.0 * sec * sec
+                let settle = sy + 4.0
+                let fy = if py > settle { settle } else { py }
+                let rot = ph + side * (2.4 + h1 * 3.4) * sec
+                let col = if k % 2u64 == 0u64 { light } else { dark }
+                draw_leaf(mut c, px, fy, rot, 12.0 + h2 * 6.0, 4.0 + h3 * 1.6, col, vein, alpha)
+            }
+            continue
+        }
+        let alpha = rw_core.clamp01(if pile.life < 3.0 { pile.life / 3.0 } else { 1.0 })
+        let bob = std.f32.sin(time * 1.8 + pile.x * 0.04) * 0.6
+        rw_render.ellipse(mut c, sx, sy + 5.4, 19.0, 4.8, rw_core.rgba(dark.r, dark.g, dark.b, 0.26 * alpha))
+        for k in 0..10u64 {
+            let h1 = rw_core.hash01(pile.seed + k * 29u64 + 5u64)
+            let h2 = rw_core.hash01(pile.seed + k * 43u64 + 17u64)
+            let h3 = rw_core.hash01(pile.seed + k * 61u64 + 31u64)
+            let spread = k.to_f32() - 4.5
+            let lx = sx + spread * 3.5 + (h1 - 0.5) * 4.0
+            let ly = sy + 1.2 - rw_core.absf(spread) * 0.8 - h2 * 2.4 + bob
+            let rot = (h1 - 0.5) * 2.2 + spread * 0.2
+            let col = if k < 5u64 { dark } else { light }
+            let len = if k < 5u64 { 15.0 + h2 * 5.0 } else { 14.0 + h3 * 5.0 }
+            draw_leaf(mut c, lx, ly, rot, len, 4.4 + h1 * 1.5, col, vein, alpha)
+        }
+    }
+}

@@ -1,0 +1,603 @@
+// owns: in-game HUD ported from rain_world: vitals pod, status caption, home goal card, wish pill, time dial, dock, hint bar, watch chip, touch joystick, placement banner, panel dispatch, focus ring
+// reads: rw_app.Game state (ui, pet, clock, flow, progress, wish, audio, device, input)
+// writes: CmdBuf (g.draw) and g.ui.regions / g.ui.focus (one-pass layout+draw+hit)
+// invariants: every interactive element registers exactly one region with its UiAction; memory mode hides HUD regions
+namespace rw_render
+
+pub const HUD_EDGE: f32 = 14.0
+const DOCK_PILL_W: f32 = 218.0
+const DOCK_RADIUS: f32 = 17.0
+const JOY_RADIUS: f32 = 44.0
+const JOY_KNOB_RADIUS: f32 = 20.0
+const JOY_MAX_DIST: f32 = 32.0
+const JOY_RAW_MAX: f32 = 70.0
+
+pub fn pod_rect(view: rw_core.Rect) -> rw_core.Rect {
+    let dial_w = if view.w < 300.0 { 98.0 } else { 148.0 }
+    let avail = view.w - 28.0 - dial_w - 10.0
+    let w = rw_core.minf(140.0, rw_core.maxf(88.0, avail))
+    rw_core.rect(view.x + HUD_EDGE, view.y + HUD_EDGE, w, 60.0)
+}
+
+pub fn dial_rect(view: rw_core.Rect) -> rw_core.Rect {
+    let w = if view.w < 300.0 { 98.0 } else { 148.0 }
+    rw_core.rect(view.x + view.w - HUD_EDGE - w, view.y + HUD_EDGE, w, 60.0)
+}
+
+pub fn goal_card_rect(view: rw_core.Rect) -> rw_core.Rect {
+    let pod = pod_rect(view)
+    rw_core.rect(pod.x, pod.y + pod.h + 38.0, pod.w, 46.0)
+}
+
+pub fn dock_toggle_rect(view: rw_core.Rect) -> rw_core.Rect {
+    let dial = dial_rect(view)
+    rw_core.rect(dial.x + dial.w - 46.0, dial.y + dial.h + 10.0, 46.0, 34.0)
+}
+
+fn period_name(p: rw_content.Period) -> str {
+    match p {
+        .Dawn => "Morning"
+        .Day => "Noon"
+        .Afternoon => "Afternoon"
+        .Dusk => "Evening"
+        .Night => "Night"
+    }
+}
+
+fn intent_name(i: rw_pet.Intent) -> str {
+    match i {
+        .Roam => "Roam"
+        .Stay => "Stay"
+        .Nap => "Nap"
+    }
+}
+
+priv fn watch_chip_width(view: rw_core.Rect, intent: rw_pet.Intent, biome: rw_content.Biome, period: rw_content.Period) -> f32 {
+    let ts: f32 = 11.5
+    let bname = rw_content.biome_name(biome)
+    let pname = period_name(period)
+    let ww = rw_ui.text_width("Watching", ts, 2u8)
+    let iw = rw_ui.text_width(intent_name(intent), ts, 2u8)
+    let bw = rw_ui.text_width(bname, ts, 2u8)
+    let pw = rw_ui.text_width(pname, ts, 1u8)
+    if view.w < 390.0 {
+        14.0 + 7.0 + 8.0 + bw + 9.0 + 1.0 + 9.0 + pw + 14.0
+    } else {
+        14.0 + 7.0 + 8.0 + ww + 9.0 + 1.0 + 9.0 + iw + 9.0 + 1.0 + 9.0 + bw + 9.0 + 1.0 + 9.0 + pw + 14.0
+    }
+}
+
+pub fn watch_chip_rect(view: rw_core.Rect, intent: rw_pet.Intent, biome: rw_content.Biome, period: rw_content.Period) -> rw_core.Rect {
+    let w = watch_chip_width(view, intent, biome, period)
+    rw_core.rect(view.x + view.w * 0.5 - w * 0.5, view.y + 12.0, w, 30.0)
+}
+
+priv fn track_col(t: rw_ui.Theme) -> rw_core.Color {
+    rw_core.mix(rw_core.rgb(0.040, 0.034, 0.072), rw_core.rgb(0.235, 0.265, 0.375), t.day)
+}
+
+priv fn track_alpha(t: rw_ui.Theme) -> f32 {
+    rw_core.lerpf(0.62, 0.22, t.day)
+}
+
+priv fn inkify(t: rw_ui.Theme, col: rw_core.Color, amount: f32) -> rw_core.Color {
+    rw_core.mix(col, t.ink, amount * t.day)
+}
+
+pub fn draw_hud(mut g: rw_app.Game, pal: rw_content.Palette) {
+    let ui = g.ui
+    rw_ui.regions_clear(mut ui.regions)
+    if rw_app.memory_active(g.flow) {
+        g.ui = ui
+        return
+    }
+    let view = rw_core.rect(g.device.view_x, g.device.view_y, g.device.view_w, g.device.view_h)
+    let t = rw_ui.theme_for(pal)
+    let biome = rw_content.biome_at_x(g.player.x)
+    let period = rw_app.clock_period(g.clock)
+    if g.flow.watch {
+        draw_watch_hud(mut g, mut ui.regions, view, pal, t, g.flow.watch_intent, g.flow.watch_time, g.clock.time, g.clock.progress, biome, period, g.wish, g.device.touch_mode)
+        rw_text_focus(mut g.draw, ui, t)
+        g.ui = ui
+        return
+    }
+    if !ui.hud_hidden {
+        let active_panel = rw_ui.ui_active_panel(ui) != rw_ui.Panel.None || ui.panel != rw_ui.Panel.None
+        let placing = ui.placing is .Some(_)
+        if !active_panel && !placing {
+            draw_hints_bar(mut g.draw, view, t, g.device.touch_mode)
+        }
+        draw_pod(mut g.draw, mut ui.regions, pod_rect(view), t, g.pet, g.clock.time)
+        draw_status_pill(mut g.draw, view, t, g.pet)
+        if !active_panel && !placing {
+            draw_goal_card(mut g.draw, mut ui.regions, goal_card_rect(view), t, g.progress.home_tier, rw_content.wish_kept_count(g.wish), rw_save.total_count(g.progress.collect))
+            let wish_c = g.wish
+            let pxc = g.player.x
+            let pyc = g.player.y
+            let cue_c = rw_app.wish_cue(g, pxc, pyc)
+            draw_wish_pill(mut g.draw, wish_c, pxc, pyc, cue_c, biome, t, goal_card_rect(view), view, 0.0, false)
+        }
+        draw_dial(mut g.draw, mut ui.regions, dial_rect(view), t, g.clock, biome, pal, ui.debug_open)
+        draw_touch_controls(mut g.draw, view, pal, g.input, g.device.touch_mode, active_panel, placing)
+        draw_dock(mut g.draw, mut ui, view, pal, t, g.progress.collect, g.audio, g.flow.watch, g.clock.time)
+        let panel = ui.panel
+        let mut_alpha = rw_core.clamp01(ui.panel_anim * 1.4)
+        if panel != rw_ui.Panel.None {
+            let rect = panel_rect(view, panel)
+            draw_panel(mut g.draw, mut ui.regions, panel, rect, t, g, pal, biome, mut_alpha)
+        } else if ui.panel_prev != rw_ui.Panel.None && ui.panel_anim < 1.0 {
+            let scratch = rw_ui.regions_empty()
+            let rect = panel_rect(view, ui.panel_prev)
+            let a = 1.0 - ui.panel_anim
+            draw_panel(mut g.draw, mut scratch, ui.panel_prev, rect, t, g, pal, biome, a)
+        }
+        if ui.placing is .Some(kind) {
+            draw_place_banner(mut g.draw, view, t, kind)
+        }
+        rw_text_focus(mut g.draw, ui, t)
+    } else {
+        rw_render.text(mut g.draw, view.x + HUD_EDGE, view.y + HUD_EDGE, 11.0, 1u8, t.ink_dim, "HUD hidden (H)", 0u8)
+    }
+    g.ui = ui
+}
+
+priv fn draw_panel(mut c: CmdBuf, mut regions: rw_ui.Regions, panel: rw_ui.Panel, rect: rw_core.Rect, t: rw_ui.Theme, g: rw_app.Game, pal: rw_content.Palette, biome: rw_content.Biome, alpha: f32) {
+    match panel {
+        .Journal => rw_ui.draw_journal(mut c, mut regions, rect, t, g.progress.collect, rw_content.wish_kept_count(g.wish), alpha)
+        .Items => rw_ui.draw_items(mut c, mut regions, rect, t, g.ui.placing, g.clock.time, alpha)
+        .Biomes => rw_ui.draw_map(mut c, mut regions, rect, t, biome, alpha)
+        .Sound => rw_ui.draw_sound(mut c, mut regions, rect, t, g.audio, alpha)
+        .Time => rw_ui.draw_time(mut c, mut regions, rect, t, g.clock.speed, g.device.local_progress, g.clock.synced, alpha)
+        .Goals => rw_ui.draw_goal_tray(mut c, mut regions, rect, t, rw_content.wish_kept_count(g.wish), rw_save.total_count(g.progress.collect), g.progress.home_tier, alpha)
+        .Hints => rw_ui.draw_hints(mut c, mut regions, rect, t, alpha)
+        .None => {}
+    }
+    let _ = pal
+}
+
+priv fn panel_rect(view: rw_core.Rect, panel: rw_ui.Panel) -> rw_core.Rect {
+    if panel == .Goals { rw_ui.goal_tray_rect(view, goal_card_rect(view)) } else { rw_ui.panel_tray_rect(view, panel) }
+}
+
+fn rw_text_focus(mut c: CmdBuf, ui: rw_ui.UiState, t: rw_ui.Theme) {
+    if ui.focus != rw_ui.FOCUS_NONE && ui.focus < ui.regions.n {
+        let reg = ui.regions.list[ui.focus]
+        rw_ui.focus_ring(mut c, reg.rect, t)
+    }
+}
+
+// Persistent desktop shortcut bar along the bottom edge (hidden on touch and
+// narrow views, and while a tray or placement prompt takes the bottom slot).
+priv fn draw_hints_bar(mut c: CmdBuf, view: rw_core.Rect, t: rw_ui.Theme, touch: bool) {
+    if touch || view.w < 700.0 { return }
+    let keys: [str; 7] = ["A D", "Space", "1-5", "B", "T", "V", "H"]
+    let labels: [str; 7] = ["Move", "Hop", "Time", "Biome", "Pace", "Watch", "Hide"]
+    let ks: f32 = 10.0
+    let ls: f32 = 10.5
+    let mut_total: f32 = 0.0
+    for i in 0..7u64 {
+        let kw = rw_ui.text_width(keys[i], ks, 2u8) + 11.0
+        mut_total += kw + 5.0 + rw_ui.text_width(labels[i], ls, 1u8)
+        if i < 6u64 { mut_total += 13.0 }
+    }
+    let w = mut_total + 28.0
+    let r = rw_core.rect(view.x + view.w * 0.5 - w * 0.5, view.y + view.h - 50.0, w, 36.0)
+    rw_ui.glass_plate(mut c, r, 18.0, t, 1.0)
+    let mut_x = r.x + 14.0
+    let chip = rw_core.mix(rw_core.rgb(0.80, 0.89, 1.0), track_col(t), t.day)
+    let chip_col = rw_core.with_a(chip, 0.18 + 0.06 * t.day)
+    for i in 0..7u64 {
+        let kw = rw_ui.text_width(keys[i], ks, 2u8) + 11.0
+        rw_render.round_rect(mut c, mut_x, r.y + 9.0, kw, 18.0, 5.0, chip_col)
+        rw_render.text(mut c, mut_x + kw * 0.5, r.y + 12.0, ks, 2u8, t.ink, keys[i], 1u8)
+        mut_x += kw + 5.0
+        rw_render.text(mut c, mut_x, r.y + 12.0, ls, 1u8, rw_core.with_a(t.ink, 0.96), labels[i], 0u8)
+        mut_x += rw_ui.text_width(labels[i], ls, 1u8) + 13.0
+    }
+}
+
+priv fn stat_row(mut c: CmdBuf, x: f32, cy: f32, w: f32, value: f32, kind: u64, time: f32, t: rw_ui.Theme) {
+    let v = rw_core.clamp01(value)
+    let cr: f32 = if kind == 1u64 { 0.52 } else { 0.56 }
+    let cg: f32 = if kind == 1u64 { 0.88 } else { 0.80 }
+    let cb: f32 = if kind == 1u64 { 0.76 } else { 1.0 }
+    let pulse = if v < 0.24 { 0.58 + 0.42 * (0.5 + 0.5 * std.f32.sin(time * 4.2)) } else { 1.0 }
+    let fcol = inkify(t, rw_core.rgb(cr, cg, cb), 0.26)
+    let gx = x + 9.0
+    let s: f32 = 0.98
+    let ga = 0.72 + 0.28 * pulse
+    if kind == 1u64 {
+        rw_ui.glyph_spark(mut c, gx, cy, s, rw_core.with_a(fcol, ga))
+    } else {
+        rw_ui.glyph_breeze(mut c, gx, cy, s, rw_core.with_a(fcol, ga))
+    }
+    rw_ui.bar(mut c, x + 21.0, cy - 2.3, w - 21.0, 4.6, v, rw_core.with_a(fcol, 0.94 * pulse), rw_core.with_a(track_col(t), track_alpha(t)))
+}
+
+priv fn draw_pod(mut c: CmdBuf, mut regions: rw_ui.Regions, r: rw_core.Rect, t: rw_ui.Theme, pet: rw_pet.Pet, time: f32) {
+    rw_ui.glass_plate(mut c, r, 18.0, t, 1.0)
+    let word = rw_pet.mood_word(pet)
+    let hc = inkify(t, rw_core.rgb(1.0, 0.61, 0.69), 0.24)
+    rw_ui.glyph_heart(mut c, r.x + 18.0, r.y + 17.5, 1.36, hc)
+    rw_render.text(mut c, r.x + 29.0, r.y + 10.0, 13.0, 3u8, t.ink, word, 0u8)
+    let x = r.x + 9.0
+    let w = r.w - 18.0
+    let energy = rw_pet.need_value(pet, .Energy)
+    let comfort = 1.0 - rw_pet.need_value(pet, .Stress)
+    stat_row(mut c, x, r.y + 35.0, w, energy, 1u64, time, t)
+    stat_row(mut c, x, r.y + 46.0, w, comfort, 2u64, time, t)
+    let _ = rw_ui.regions_push(mut regions, .MoodPod, .Cuddle, r, true)
+}
+
+priv fn draw_status_pill(mut c: CmdBuf, view: rw_core.Rect, t: rw_ui.Theme, pet: rw_pet.Pet) {
+    let pod = pod_rect(view)
+    let label = rw_pet.pet_status_line(pet)
+    let w = rw_core.minf(view.x + view.w - pod.x - HUD_EDGE, 22.0 + rw_ui.text_width(label, 11.0, 1u8))
+    let r = rw_core.rect(pod.x, pod.y + pod.h + 8.0, w, 24.0)
+    rw_ui.pill(mut c, r, rw_core.fade(t.plate, 0.94), rw_core.fade(t.rim, 0.9))
+    rw_render.text(mut c, r.x + 11.0, r.y + 6.0, 11.0, 2u8, t.ink, label, 0u8)
+}
+
+priv fn goal_home_icon(mut c: CmdBuf, cx: f32, cy: f32, s: f32, col: rw_core.Color) {
+    rw_render.tri(mut c, cx - 8.0 * s, cy - 1.0 * s, cx + 8.0 * s, cy - 1.0 * s, cx, cy - 9.0 * s, col)
+    rw_render.round_rect(mut c, cx - 6.0 * s, cy - 1.0 * s, 12.0 * s, 8.0 * s, 1.6 * s, rw_core.with_a(col, col.a * 0.88))
+    rw_render.round_rect(mut c, cx - 1.8 * s, cy + 1.8 * s, 3.6 * s, 5.2 * s, 1.4 * s, rw_core.rgba(0.16, 0.12, 0.10, 0.80))
+}
+
+priv fn draw_goal_card_body(mut c: CmdBuf, r: rw_core.Rect, t: rw_ui.Theme, home_tier: u32, kept: u32, book_count: u64, alpha: f32) {
+    let gold = rw_core.with_a(t.gold, alpha)
+    let cy = r.y + r.h * 0.5
+    goal_home_icon(mut c, r.x + 22.0, cy + 1.0, 1.25, rw_core.fade(gold, 0.94))
+    let done = rw_content.done(home_tier)
+    let next_tier = home_tier + 1u32
+    let tx = r.x + 40.0
+    let max_w = r.w - 52.0
+    let head = if done { "HOME COMPLETE" } else { "HOME GOAL" }
+    rw_render.text(mut c, tx, r.y + 7.0, 7.4, 2u8, gold, head, 0u8)
+    if !done {
+        let hw = rw_ui.text_width(head, 7.4, 2u8)
+        let num = next_tier.to_u64()
+        let nx = tx + hw + 4.0
+        rw_ui.text_num(mut c, nx, r.y + 7.0, 7.4, 2u8, gold, num, 0u8)
+        rw_render.text(mut c, nx + rw_ui.num_width(num, 7.4), r.y + 7.0, 7.4, 2u8, gold, "/3", 0u8)
+    }
+    let title = if done { rw_content.home_name(home_tier) } else { rw_content.goal_card_title(next_tier) }
+    let tw = rw_ui.text_width(title, 1.0, 1u8)
+    let size = if tw > max_w { rw_core.minf(9.8, max_w / tw) } else { 9.8 }
+    rw_render.text(mut c, tx, r.y + 17.0, size, 1u8, rw_core.with_a(t.ink, 0.94 * alpha), title, 0u8)
+    let target = rw_content.goal_target(next_tier)
+    let prog = rw_content.progress(next_tier, kept, book_count)
+    let frac = if done { 1.0 } else if target > 0u64 { prog.to_f32() / target.to_f32() } else { 0.0 }
+    rw_ui.bar(mut c, tx, r.y + r.h - 10.0, max_w, 3.6, frac, rw_core.with_a(t.gold, 0.94 * alpha), rw_core.with_a(track_col(t), track_alpha(t) * alpha))
+    if !done && target > 0u64 {
+        let pw = rw_ui.num_width(prog, 7.8) + 2.0 + rw_ui.num_width(target, 7.8) + 2.0
+        let px = r.x + r.w - 12.0 - pw
+        rw_ui.text_num(mut c, px, r.y + 7.0, 7.8, 1u8, gold, prog, 0u8)
+        rw_render.text(mut c, px + rw_ui.num_width(prog, 7.8) + 1.0, r.y + 7.0, 7.8, 1u8, gold, "/", 0u8)
+        rw_ui.text_num(mut c, px + rw_ui.num_width(prog, 7.8) + 4.0, r.y + 7.0, 7.8, 1u8, gold, target, 0u8)
+    }
+}
+
+priv fn draw_goal_card(mut c: CmdBuf, mut regions: rw_ui.Regions, r: rw_core.Rect, t: rw_ui.Theme, home_tier: u32, kept: u32, book_count: u64) {
+    let rad = r.h * 0.5
+    rw_ui.glass_plate(mut c, r, rad, t, 1.0)
+    rw_render.round_stroke(mut c, r.x + 0.6, r.y + 0.6, r.w - 1.2, r.h - 1.2, rad - 0.6, 1.5, rw_core.with_a(t.gold, 0.36))
+    draw_goal_card_body(mut c, r, t, home_tier, kept, book_count, 1.0)
+    let _ = rw_ui.regions_push(mut regions, .GoalCard, .OpenGoals, r, true)
+}
+
+priv fn wish_arrow(mut c: CmdBuf, cx: f32, cy: f32, dir: f32, col: rw_core.Color) {
+    if dir >= 0.0 {
+        rw_render.tri(mut c, cx + 4.0, cy, cx - 3.2, cy - 4.0, cx - 3.2, cy + 4.0, col)
+    } else {
+        rw_render.tri(mut c, cx - 4.0, cy, cx + 3.2, cy - 4.0, cx + 3.2, cy + 4.0, col)
+    }
+}
+
+// One quiet line for the day's wish: a gold sparkle, the wish text, and a
+// chevron with the distance to its cue while Mochi is still far from it.
+priv fn draw_wish_pill(mut c: CmdBuf, wish: rw_content.Wish, player_x: f32, player_y: f32, cue: rw_app.Cue, biome: rw_content.Biome, t: rw_ui.Theme, anchor: rw_core.Rect, view: rw_core.Rect, y_override: f32, center: bool) {
+    let flash = rw_content.wish_kept_flash(wish)
+    let lapse = rw_content.wish_lapse_flash(wish)
+    let kept = flash > 0.0
+    let faded = !rw_content.wish_active(wish) && lapse > 0.0
+    let txt = if kept { "Wish kept" }
+        else if faded { "The wish faded" }
+        else if rw_content.wish_active(wish) { rw_content.wish_label(wish, biome) }
+        else { "" }
+    if txt.len() == 0u64 { return }
+    let gold = t.gold
+    let dx = cue.x - player_x
+    let ddy = cue.y - player_y
+    let dist = std.f32.sqrt(dx * dx + ddy * ddy)
+    let far = cue.valid && rw_content.wish_active(wish) && dist > 90.0
+    let d = (dist / 10.0).to_u64()
+    let near_word = d < 1u64
+    let ts: f32 = 10.2
+    let tw = rw_ui.text_width(txt, ts, 2u8)
+    let dw = if far {
+        let dw_inner = if near_word { rw_ui.text_width("near", ts, 1u8) } else { rw_ui.num_width(d, ts) + rw_ui.text_width("m", ts, 1u8) }
+        14.0 + dw_inner
+    } else { 0.0 }
+    let px = if center { view.x + view.w * 0.5 } else { anchor.x }
+    let y = if y_override > 0.0 { y_override } else { anchor.y + anchor.h + 5.0 }
+    let max_w = if center { view.w - 28.0 } else { view.x + view.w - HUD_EDGE - px }
+    let w = rw_core.minf(max_w, 28.0 + tw + dw + 12.0)
+    if w < 60.0 { return }
+    let h: f32 = 22.0
+    let left = if center { px - w * 0.5 } else { px }
+    let a = rw_core.clamp01(if kept { flash / 0.4 } else if faded { lapse / 0.6 } else { 1.0 })
+    let border_a = (if kept { 0.88 } else if faded { 0.26 } else { 0.46 }) * a
+    let rr = rw_core.rect(left, y, w, h)
+    rw_ui.pill(mut c, rr, rw_core.fade(t.plate, 0.94 * a), rw_core.with_a(gold, border_a))
+    let cy = y + h * 0.5
+    rw_render.glow(mut c, left + 14.0, cy, 9.0, rw_core.with_a(gold, 0.28 * a))
+    let s = 1.0
+    rw_render.tri(mut c, left + 14.0, cy - 5.2 * s, left + 14.0 - 1.8 * s, cy, left + 14.0 + 1.8 * s, cy, rw_core.with_a(gold, 0.96 * a))
+    rw_render.tri(mut c, left + 14.0, cy + 5.2 * s, left + 14.0 - 1.8 * s, cy, left + 14.0 + 1.8 * s, cy, rw_core.with_a(gold, 0.96 * a))
+    rw_render.tri(mut c, left + 9.2 * s, cy, left + 14.0, cy - 2.2 * s, left + 14.0, cy + 2.2 * s, rw_core.with_a(gold, 0.86 * a))
+    rw_render.tri(mut c, left + 18.8 * s, cy, left + 14.0, cy - 2.2 * s, left + 14.0, cy + 2.2 * s, rw_core.with_a(gold, 0.86 * a))
+    let ty = y + h * 0.5 - ts * 0.58
+    let ink = rw_core.with_a(t.ink, (if faded { 0.66 } else { 0.96 }) * a)
+    rw_render.text(mut c, left + 25.0, ty, ts, 2u8, ink, txt, 0u8)
+    if far {
+        let ax = left + w - 10.0 - dw + 5.0
+        wish_arrow(mut c, ax, cy, dx, rw_core.with_a(gold, 0.92 * a))
+        if near_word {
+            rw_render.text(mut c, ax + 7.0, ty, ts, 1u8, rw_core.with_a(gold, 0.86 * a), "near", 0u8)
+        } else {
+            rw_ui.text_num(mut c, ax + 7.0, ty, ts, 1u8, rw_core.with_a(gold, 0.86 * a), d, 0u8)
+            rw_render.text(mut c, ax + 7.0 + rw_ui.num_width(d, ts), ty, ts, 1u8, rw_core.with_a(gold, 0.86 * a), "m", 0u8)
+        }
+    }
+}
+
+priv fn draw_dial(mut c: CmdBuf, mut regions: rw_ui.Regions, r: rw_core.Rect, t: rw_ui.Theme, clock: rw_app.Clock, biome: rw_content.Biome, pal: rw_content.Palette, debug_open: bool) {
+    let compact = r.w < 140.0
+    let cx = r.x + r.w - 30.0
+    let cy = r.y + r.h * 0.5
+    let hi = rw_core.mix(rw_core.rgb(1.0, 0.98, 0.93), t.ink, t.day)
+    let accent = rw_core.mix(pal.accent, hi, 0.42)
+    rw_ui.glass_plate(mut c, r, 18.0, t, 1.0)
+    rw_render.circle(mut c, cx, cy, 22.0, rw_core.with_a(track_col(t), track_alpha(t) * 0.62))
+    rw_render.ring(mut c, cx, cy, 19.0, 1.4, rw_core.with_a(t.ink, 0.12))
+    let prog = rw_core.clamp01(clock.progress)
+    let sweep = prog * rw_core.TAU
+    rw_render.arc(mut c, cx, cy, 19.0, -rw_core.PI * 0.5, -rw_core.PI * 0.5 + sweep, 2.8, rw_core.with_a(accent, 0.92))
+    let ang = -rw_core.PI * 0.5 + sweep
+    let mx = cx + std.f32.cos(ang) * 19.0
+    let my = cy + std.f32.sin(ang) * 19.0
+    let pulse = 0.82 + 0.18 * std.f32.sin(clock.time * 2.2)
+    let glow_a = 0.36 * pulse * rw_core.lerpf(1.0, 0.15, t.day) + 0.10 * (1.0 - rw_core.lerpf(1.0, 0.15, t.day))
+    rw_render.glow(mut c, mx, my, 11.0, rw_core.with_a(accent, glow_a))
+    let mc = rw_core.mix(rw_core.rgb(1.0, 0.985, 0.95), t.ink, 0.10 * t.day)
+    rw_render.circle(mut c, mx, my, 2.5, rw_core.with_a(mc, 0.96))
+    if pal.is_day {
+        let sun = inkify(t, rw_core.rgb(1.0, 0.88, 0.58), 0.30)
+        rw_ui.glyph_sun(mut c, cx, cy, 1.0, clock.time * 0.16, rw_core.with_a(sun, 0.95))
+    } else {
+        let moon = inkify(t, rw_core.rgb(0.84, 0.90, 1.0), 0.10)
+        rw_ui.glyph_moon(mut c, cx, cy, 1.0, rw_core.with_a(moon, 0.94))
+    }
+    let period = rw_app.clock_period(clock)
+    let pname = period_name(period)
+    let tx = cx - 27.0
+    let ts = if compact { 8.2 } else { 12.5 }
+    if debug_open {
+        let pace_x = if compact { cx } else { tx - rw_ui.text_width(pname, ts, 2u8) - 12.0 }
+        rw_ui.glyph_pace(mut c, pace_x, if compact { cy + 13.0 } else { cy - 9.0 }, clock.speed, rw_core.with_a(accent, 0.96))
+    }
+    rw_render.text(mut c, tx, cy - 15.0, ts, 2u8, t.ink, pname, 2u8)
+    let bname = if compact { rw_content.biome_short(biome) } else { rw_content.biome_name(biome) }
+    rw_render.text(mut c, tx, cy + 3.0, if compact { 8.5 } else { 10.0 }, 1u8, t.ink_dim, bname, 2u8)
+    let _ = rw_ui.regions_push(mut regions, .TimeDial, .OpenFromDock(.Time), r, true)
+}
+
+priv fn draw_touch_controls(mut c: CmdBuf, view: rw_core.Rect, pal: rw_content.Palette, inp: rw_host.InputState, touch: bool, active_panel: bool, placing: bool) {
+    let _ = view
+    let _ = placing
+    if !touch || !inp.joy_active || active_panel { return }
+    let ox = inp.joy_ox
+    let oy = inp.joy_oy
+    rw_render.circle(mut c, ox, oy, JOY_RADIUS, rw_core.rgba(0.04, 0.035, 0.08, 0.26))
+    rw_render.ring(mut c, ox, oy, JOY_RADIUS, 1.6, rw_core.rgba(1.0, 1.0, 1.0, 0.30))
+    let k = JOY_MAX_DIST / JOY_RAW_MAX
+    let kx = ox + inp.joy_kx * k
+    let ky = oy + inp.joy_ky * k
+    rw_render.circle(mut c, kx, ky, JOY_KNOB_RADIUS, rw_core.rgba(1.0, 0.98, 1.0, 0.22))
+    rw_render.ring(mut c, kx, ky, JOY_KNOB_RADIUS, 1.6, rw_core.with_a(pal.accent, 0.64))
+}
+
+priv fn draw_dock(mut c: CmdBuf, mut ui: rw_ui.UiState, view: rw_core.Rect, pal: rw_content.Palette, t: rw_ui.Theme, collect: rw_save.Collect, audio: rw_audio.AudioState, watch: bool, time: f32) {
+    let anim = rw_core.clamp01(ui.dock_anim)
+    let e = rw_core.smooth01(anim)
+    let right = view.x + view.w - HUD_EDGE
+    let mid_y = view.y + HUD_EDGE + 87.0
+    let pw = rw_core.lerpf(46.0, DOCK_PILL_W, e)
+    let ph = rw_core.lerpf(34.0, 46.0, e)
+    let px = right - pw
+    let py = mid_y - ph * 0.5
+    rw_ui.glass_plate(mut c, rw_core.rect(px, py, pw, ph), ph * 0.5, t, 1.0)
+    let origin_x = right - 23.0
+    let origin_y = mid_y
+    let dots_a = 1.0 - rw_core.smooth01(rw_core.clamp01(anim / 0.14))
+    if dots_a > 0.001 {
+        for i in 0..3u64 {
+            let ox = (i.to_f32() - 1.0) * 8.5
+            rw_render.circle(mut c, origin_x + ox, origin_y, 2.4, rw_core.with_a(t.ink, 0.86 * dots_a))
+        }
+    }
+    let tr = dock_toggle_rect(view)
+    let _ = rw_ui.regions_push(mut ui.regions, .DockToggle, .ToggleDock, tr, true)
+    if anim <= 0.01 { return }
+    let ar = pal.accent.r
+    let ag = pal.accent.g
+    let ab = pal.accent.b
+    let plain_plate = rw_core.rgb(t.plate.r, t.plate.g, t.plate.b)
+    let active_fill = rw_core.mix(
+        rw_core.rgb(0.065 + ar * 0.20, 0.052 + ag * 0.20, 0.098 + ab * 0.20),
+        rw_core.mix(pal.accent, plain_plate, 0.60),
+        t.day)
+    let active_ring = rw_core.mix(
+        rw_core.rgb(ar * 0.55 + 0.45, ag * 0.55 + 0.45, ab * 0.55 + 0.45),
+        inkify(t, pal.accent, 0.42),
+        t.day)
+    let active_icon = rw_core.mix(
+        rw_core.rgb(0.45 + ar * 0.55, 0.45 + ag * 0.55, 0.45 + ab * 0.55),
+        inkify(t, pal.accent, 0.50),
+        t.day)
+    let active_panel = ui.panel
+    let placing = ui.placing is .Some(_)
+    for i in 0..5u64 {
+        let delay = 0.14 + (5u64 - 1u64 - i).to_f32() * 0.07
+        let tt = rw_core.clamp01((anim - delay) / 0.65)
+        let r = rw_ui.dock_button_rect(view, i)
+        let active = if i == 0u64 { active_panel == .Journal }
+            else if i == 1u64 { active_panel == .Items || placing }
+            else if i == 2u64 { watch }
+            else if i == 3u64 { active_panel == .Biomes }
+            else { active_panel == .Sound }
+        if tt <= 0.001 {
+            if anim > 0.5 {
+                push_dock_region(mut ui.regions, i, r)
+            }
+            continue
+        }
+        let te = rw_core.smooth01(tt)
+        let a = rw_core.smooth01(tt)
+        let cx = rw_core.lerpf(origin_x, r.x + r.w * 0.5, te)
+        let cy = rw_core.lerpf(origin_y, r.y + r.h * 0.5, te)
+        let sc = rw_core.lerpf(0.45, 1.0, te)
+        if active {
+            rw_render.glow(mut c, cx, cy, 32.0 * sc, rw_core.with_a(pal.accent, 0.30 * a * rw_core.lerpf(1.0, 0.15, t.day)))
+            rw_render.circle(mut c, cx, cy, DOCK_RADIUS * sc, rw_core.with_a(active_fill, 0.96 * a))
+            rw_render.ring(mut c, cx, cy, DOCK_RADIUS * sc, 2.0, rw_core.with_a(active_ring, 0.92 * a))
+        }
+        if i > 0u64 {
+            rw_render.line(mut c, cx - 21.5 * sc, cy - 8.0 * sc, cx - 21.5 * sc, cy + 8.0 * sc, 1.0, rw_core.with_a(t.ink, 0.21 * a))
+        }
+        let base_col = if active { active_icon } else { t.ink }
+        let ia = (if active { 1.0 } else { 0.92 }) * a
+        let col = rw_core.with_a(base_col, ia)
+        let s: f32 = 1.22 * sc
+        if i == 0u64 {
+            rw_ui.glyph_book(mut c, cx, cy, s, col)
+            if rw_save.has_new(collect) {
+                let un = 0.65 + 0.35 * std.f32.sin(time * 4.0)
+                rw_render.circle(mut c, cx + 10.0 * sc, cy - 10.0 * sc, 3.4 * sc, rw_core.rgba(1.0, 0.82, 0.42, 0.92 * un * a))
+                rw_render.circle(mut c, cx + 10.0 * sc, cy - 10.0 * sc, 1.5 * sc, rw_core.rgba(1.0, 0.97, 0.86, 0.94 * un * a))
+            }
+        } else if i == 1u64 {
+            rw_ui.glyph_yarn(mut c, cx, cy, s, col)
+        } else if i == 2u64 {
+            rw_ui.glyph_eye(mut c, cx, cy, s, col)
+        } else if i == 3u64 {
+            rw_ui.glyph_globe(mut c, cx, cy, s, col)
+        } else {
+            if audio.master_on && (audio.music_on || audio.ambience_on || audio.sfx_on) {
+                rw_ui.glyph_speaker(mut c, cx - 1.6 * s, cy, s, rw_core.with_a(t.ink, 0.88 * a))
+            } else {
+                rw_ui.glyph_muted(mut c, cx, cy, s, rw_core.with_a(t.ink, 0.80 * a))
+            }
+        }
+        if anim > 0.5 {
+            push_dock_region(mut ui.regions, i, r)
+        }
+    }
+}
+
+priv fn push_dock_region(mut regions: rw_ui.Regions, i: u64, r: rw_core.Rect) {
+    if i == 0u64 {
+        let _ = rw_ui.regions_push(mut regions, .DockJournal, .OpenFromDock(.Journal), r, true)
+    } else if i == 1u64 {
+        let _ = rw_ui.regions_push(mut regions, .DockItems, .OpenFromDock(.Items), r, true)
+    } else if i == 2u64 {
+        let _ = rw_ui.regions_push(mut regions, .DockWatch, .ToggleWatch, r, true)
+    } else if i == 3u64 {
+        let _ = rw_ui.regions_push(mut regions, .DockMap, .OpenFromDock(.Biomes), r, true)
+    } else {
+        let _ = rw_ui.regions_push(mut regions, .DockSound, .OpenFromDock(.Sound), r, true)
+    }
+}
+
+priv fn draw_watch_hud(mut g: rw_app.Game, mut regions: rw_ui.Regions, view: rw_core.Rect, pal: rw_content.Palette, t: rw_ui.Theme, intent: rw_pet.Intent, watch_time: f32, time: f32, progress: f32, biome: rw_content.Biome, period: rw_content.Period, wish: rw_content.Wish, touch: bool) {
+    let r = watch_chip_rect(view, intent, biome, period)
+    let ar = pal.accent.r
+    let ag = pal.accent.g
+    let ab = pal.accent.b
+    rw_ui.pill(mut g.draw, r, rw_core.rgba(0.045, 0.040, 0.085, 0.66), rw_core.rgba(ar, ag, ab, 0.38))
+    let pulse = 0.55 + 0.45 * std.f32.sin(time * 2.4)
+    let dot_x = r.x + 14.0 + 3.5
+    let cy = r.y + r.h * 0.5
+    rw_render.circle(mut g.draw, dot_x, cy, 7.0, rw_core.rgba(ar, ag, ab, 0.16 * pulse))
+    rw_render.circle(mut g.draw, dot_x, cy, 3.3, rw_core.rgba(ar, ag, ab, 0.65 + 0.30 * pulse))
+    let ts: f32 = 11.5
+    let ty = cy - ts * 0.56
+    let bname = rw_content.biome_name(biome)
+    let pname = period_name(period)
+    let mut_tx = r.x + 14.0 + 7.0 + 8.0
+    let accent_text = rw_core.rgb(ar * 0.85 + 0.15, ag * 0.85 + 0.15, ab * 0.85 + 0.15)
+    if view.w >= 390.0 {
+        rw_render.text(mut g.draw, mut_tx, ty, ts, 2u8, accent_text, "Watching", 0u8)
+        mut_tx += rw_ui.text_width("Watching", ts, 2u8) + 9.0
+        rw_render.circle(mut g.draw, mut_tx + 0.5, cy, 1.4, rw_core.rgba(1.0, 1.0, 1.0, 0.34))
+        mut_tx += 1.0 + 9.0
+        let iname = intent_name(intent)
+        rw_render.text(mut g.draw, mut_tx, ty, ts, 2u8, accent_text, iname, 0u8)
+        mut_tx += rw_ui.text_width(iname, ts, 2u8) + 9.0
+        rw_render.circle(mut g.draw, mut_tx + 0.5, cy, 1.4, rw_core.rgba(1.0, 1.0, 1.0, 0.34))
+        mut_tx += 1.0 + 9.0
+    }
+    rw_render.text(mut g.draw, mut_tx, ty, ts, 2u8, rw_core.rgba(0.97, 0.97, 1.0, 0.96), bname, 0u8)
+    mut_tx += rw_ui.text_width(bname, ts, 2u8) + 9.0
+    rw_render.circle(mut g.draw, mut_tx + 0.5, cy, 1.4, rw_core.rgba(1.0, 1.0, 1.0, 0.34))
+    mut_tx += 1.0 + 9.0
+    rw_render.text(mut g.draw, mut_tx, ty, ts, 1u8, rw_core.rgba(0.95, 0.94, 1.0, 0.68), pname, 0u8)
+    let hint = if touch { "tap the bar to wake" } else { "V or Esc wakes, X intention, C call" }
+    rw_render.text(mut g.draw, view.x + view.w * 0.5, r.y + r.h + 9.0, 10.0, 1u8, rw_core.rgba(0.96, 0.95, 1.0, 0.50), hint, 1u8)
+    let wish_w = g.wish
+    let pwx = g.player.x
+    let pwy = g.player.y
+    let cue_w = rw_app.wish_cue(g, pwx, pwy)
+    let biome_w = rw_content.biome_at_x(g.player.x)
+    draw_wish_pill(mut g.draw, wish_w, pwx, pwy, cue_w, biome_w, t, r, view, r.y + r.h + 23.0, true)
+    if watch_time < 12.0 {
+        let a = rw_core.clamp01(1.0 - watch_time / 12.0) * 0.62
+        if view.w >= 560.0 {
+            rw_render.text(mut g.draw, view.x + view.w * 0.5, view.y + view.h - 28.0, 10.6, 1u8, rw_core.rgba(0.96, 0.95, 1.0, a), "Mochi is wandering freely. The world drifts gently on its own.", 1u8)
+        } else if view.w >= 240.0 {
+            rw_render.text(mut g.draw, view.x + view.w * 0.5, view.y + view.h - 28.0, 10.4, 1u8, rw_core.rgba(0.96, 0.95, 1.0, a), "Mochi is wandering freely", 1u8)
+        }
+    }
+    let _ = progress
+    let _ = wish
+    let _ = rw_ui.regions_push(mut regions, .WatchChip, .ToggleWatch, r, true)
+}
+
+priv fn draw_place_banner(mut c: CmdBuf, view: rw_core.Rect, t: rw_ui.Theme, kind: rw_content.ItemKind) {
+    let name = rw_content.item_name(kind)
+    let ts: f32 = 10.2
+    let dense = view.w < 480.0
+    let px1 = "Tap to place the"
+    let sfx = "  (Esc to cancel)"
+    let w1 = rw_ui.text_width(px1, ts, 1u8)
+    let wn = rw_ui.text_width(name, ts, 1u8)
+    let ws = if dense { 0.0 } else { rw_ui.text_width(sfx, ts, 1u8) }
+    let content = w1 + 4.0 + wn + ws
+    let w = content + 32.0
+    if w + 8.0 > view.w { return }
+    let h: f32 = 28.0
+    let cx = view.x + view.w * 0.5
+    let left = cx - w * 0.5
+    let y = if dense { view.y + 120.0 } else { view.y + view.h - 54.0 }
+    rw_ui.pill(mut c, rw_core.rect(left, y, w, h), rw_core.fade(t.plate, 1.0), rw_core.with_a(t.accent, 0.42 + 0.16 * t.day))
+    let ty = y + 14.0 - ts * 0.58
+    let ink = rw_core.with_a(t.ink, 0.92)
+    let mut_x = cx - content * 0.5
+    rw_render.text(mut c, mut_x, ty, ts, 1u8, ink, px1, 0u8)
+    mut_x += w1 + 4.0
+    rw_render.text(mut c, mut_x, ty, ts, 2u8, ink, name, 0u8)
+    if !dense {
+        rw_render.text(mut c, mut_x + wn, ty, ts, 1u8, ink, sfx, 0u8)
+    }
+}

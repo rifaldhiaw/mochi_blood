@@ -1,0 +1,133 @@
+// owns: detailed biome creature art: pigeon, bunny, squirrel, crab, aurora fox with alert hops, tails, ears, claws and faces
+// reads: rw_content.Creatures, camera
+// writes: CmdBuf passed `mut`
+// invariants: culls creatures outside the stage; deterministic pose from phase/alert; no allocations
+namespace rw_render
+
+pub fn draw_creatures(mut c: CmdBuf, creatures: rw_content.Creatures, cam: rw_player.Camera) {
+    let eye = rw_core.rgb(0.10, 0.09, 0.16)
+    for cr in creatures.list {
+        let sx0 = rw_player.cam_to_stage_x(cam, cr.x)
+        let sy0 = rw_player.cam_to_stage_y(cam, cr.y)
+        if sx0 < -90.0 || sx0 > 1050.0 || sy0 < -90.0 || sy0 > 690.0 { continue }
+        let f: f32 = if cr.dir < 0.0 { -1.0 } else { 1.0 }
+        let alert = cr.alert > 0.0
+        let phase = cr.phase
+        let sc = cr.scale
+        rw_render.push_xform(mut c, sx0, sy0, 0.0, sc, sc)
+        let sx: f32 = 0.0
+        let sy: f32 = 0.0
+        match cr.kind {
+            .Pigeon => {
+                let body = rw_core.rgb(0.54, 0.60, 0.74)
+                let light = rw_core.rgb(0.74, 0.80, 0.92)
+                let dark = rw_core.rgb(0.32, 0.36, 0.50)
+                let beak = rw_core.rgb(1.0, 0.72, 0.36)
+                let bob = std.f32.sin(phase * 2.2) * (if alert { 3.2 } else { 1.0 })
+                let cy = sy - 13.0 - bob
+                rw_render.ellipse(mut c, sx, sy - 1.0, 10.5, 3.0, rw_core.rgba(0.05, 0.04, 0.10, 0.22))
+                rw_render.tri(mut c, sx - f * 8.0, cy - 2.0, sx - f * 16.0, cy - 5.0, sx - f * 15.0, cy + 2.0, rw_core.with_a(dark, 0.92))
+                rw_render.ellipse(mut c, sx, cy, 11.0, 7.6, body)
+                rw_render.ellipse(mut c, sx + f * 2.4, cy + 2.0, 7.0, 4.2, rw_core.with_a(light, 0.86))
+                let flap = if alert { std.f32.abs(std.f32.sin(phase * 4.0)) } else { 0.0 }
+                rw_render.ellipse(mut c, sx - f * 1.5, cy - 3.0 - flap * 5.0, 8.0, 3.4, rw_core.with_a(dark, 0.58))
+                rw_render.circle(mut c, sx + f * 8.4, cy - 6.8, 5.2, light)
+                rw_render.tri(mut c, sx + f * 12.4, cy - 8.6, sx + f * 12.4, cy - 5.6, sx + f * 17.4, cy - 7.4, beak)
+                rw_render.circle(mut c, sx + f * 9.8, cy - 8.0, 1.2, eye)
+                rw_render.line(mut c, sx - 2.2, cy + 7.0, sx - 2.2, sy - 1.0, 1.4, rw_core.with_a(beak, 0.78))
+                rw_render.line(mut c, sx + 2.2, cy + 7.0, sx + 2.2, sy - 1.0, 1.4, rw_core.with_a(beak, 0.78))
+            }
+            .Bunny => {
+                let fur = rw_core.rgb(0.96, 0.94, 0.99)
+                let shade = rw_core.rgb(0.82, 0.80, 0.92)
+                let pink = rw_core.rgb(1.0, 0.70, 0.82)
+                let hop = if cr.dir != 0.0 || alert { std.f32.abs(std.f32.sin(phase * 2.2)) * 4.6 } else { 0.0 }
+                let cy = sy - 11.0 - hop
+                let ear_sway = std.f32.sin(phase * 1.4) * 1.2
+                rw_render.ellipse(mut c, sx, sy - 1.0, 9.0, 2.8, rw_core.rgba(0.05, 0.04, 0.10, 0.20))
+                rw_render.circle(mut c, sx - f * 8.4, cy + 1.0, 3.3, fur)
+                rw_render.ellipse(mut c, sx, cy + 2.0, 8.6, 7.0, fur)
+                rw_render.ellipse(mut c, sx + f * 1.4, cy + 4.4, 5.2, 3.8, rw_core.with_a(shade, 0.55))
+                rw_render.ellipse(mut c, sx + f * 3.2 + ear_sway, cy - 15.0, 2.3, 6.4, fur)
+                rw_render.ellipse(mut c, sx + f * 7.4 + ear_sway * 0.7, cy - 14.4, 2.3, 6.2, fur)
+                rw_render.ellipse(mut c, sx + f * 3.2 + ear_sway, cy - 14.8, 1.1, 4.2, rw_core.with_a(pink, 0.85))
+                rw_render.ellipse(mut c, sx + f * 7.4 + ear_sway * 0.7, cy - 14.2, 1.1, 4.1, rw_core.with_a(pink, 0.85))
+                rw_render.circle(mut c, sx + f * 5.4, cy - 5.8, 5.6, fur)
+                rw_render.circle(mut c, sx + f * 8.0, cy - 6.6, 1.2, eye)
+                rw_render.circle(mut c, sx + f * 10.2, cy - 4.4, 1.0, rw_core.with_a(pink, 0.95))
+            }
+            .Squirrel => {
+                let fur = rw_core.rgb(0.82, 0.42, 0.22)
+                let belly = rw_core.rgb(0.98, 0.84, 0.62)
+                let dark = rw_core.rgb(0.50, 0.22, 0.12)
+                let tail_wag = std.f32.sin(phase * 1.8) * 2.2
+                let cy = sy - 12.0 - std.f32.sin(phase * 1.6) * 1.2
+                rw_render.ellipse(mut c, sx, sy - 1.0, 9.5, 2.8, rw_core.rgba(0.05, 0.04, 0.10, 0.20))
+                rw_render.circle(mut c, sx - f * 10.0, cy - 9.0 + tail_wag, 6.6, fur)
+                rw_render.circle(mut c, sx - f * 12.4, cy - 15.0 - tail_wag * 0.6, 5.4, fur)
+                rw_render.circle(mut c, sx - f * 8.6, cy - 18.4, 3.8, rw_core.with_a(belly, 0.85))
+                rw_render.ellipse(mut c, sx, cy + 2.0, 7.6, 7.0, fur)
+                rw_render.ellipse(mut c, sx + f * 1.6, cy + 4.2, 4.6, 3.8, rw_core.with_a(belly, 0.92))
+                rw_render.tri(mut c, sx + f * 2.6, cy - 10.0, sx + f * 1.8, cy - 14.4, sx + f * 6.0, cy - 10.8, fur)
+                rw_render.tri(mut c, sx + f * 7.2, cy - 9.8, sx + f * 7.6, cy - 14.0, sx + f * 10.0, cy - 8.8, fur)
+                rw_render.circle(mut c, sx + f * 6.0, cy - 5.4, 5.0, fur)
+                rw_render.circle(mut c, sx + f * 8.2, cy - 6.2, 1.15, eye)
+                rw_render.circle(mut c, sx + f * 10.2, cy - 4.0, 0.9, rw_core.with_a(dark, 0.95))
+            }
+            .Crab => {
+                let shell = rw_core.rgb(1.0, 0.40, 0.32)
+                let shade = rw_core.rgb(0.76, 0.22, 0.22)
+                let claw = rw_core.rgb(1.0, 0.58, 0.44)
+                let white = rw_core.rgb(1.0, 0.98, 0.96)
+                let hop = std.f32.abs(std.f32.sin(phase * 2.6)) * (if alert { 3.6 } else { 1.2 })
+                let cy = sy - 8.6 - hop
+                let claw_lift = if alert { 6.0 } else { 2.4 }
+                rw_render.ellipse(mut c, sx, sy - 1.0, 12.0, 3.0, rw_core.rgba(0.05, 0.04, 0.10, 0.22))
+                for i in 0..3u64 {
+                    let off = (i.to_f32() - 1.0) * 4.4
+                    let wig = std.f32.sin(phase * 4.0 + i.to_f32() * 1.4) * 1.8
+                    rw_render.line(mut c, sx - 6.0 + off * 0.5, cy + 2.8, sx - 12.0 + off * 0.8 - wig, sy - 0.8, 1.6, rw_core.with_a(shade, 0.92))
+                    rw_render.line(mut c, sx + 6.0 + off * 0.5, cy + 2.8, sx + 12.0 + off * 0.8 + wig, sy - 0.8, 1.6, rw_core.with_a(shade, 0.92))
+                }
+                rw_render.line(mut c, sx - 8.4, cy - 2.0, sx - 15.6, cy - 3.0 - claw_lift, 2.2, rw_core.with_a(shade, 0.95))
+                rw_render.line(mut c, sx + 8.4, cy - 2.0, sx + 15.6, cy - 3.0 - claw_lift, 2.2, rw_core.with_a(shade, 0.95))
+                rw_render.circle(mut c, sx - 16.4, cy - 4.0 - claw_lift, 3.8, claw)
+                rw_render.circle(mut c, sx - 18.6, cy - 6.4 - claw_lift, 2.2, rw_core.with_a(claw, 0.95))
+                rw_render.circle(mut c, sx + 16.4, cy - 4.0 - claw_lift, 3.8, claw)
+                rw_render.circle(mut c, sx + 18.6, cy - 6.4 - claw_lift, 2.2, rw_core.with_a(claw, 0.95))
+                rw_render.ellipse(mut c, sx, cy, 11.0, 7.0, shell)
+                rw_render.ellipse(mut c, sx - f * 2.6, cy - 2.2, 6.2, 2.4, rw_core.rgba(claw.r, claw.g, claw.b, 0.36))
+                rw_render.line(mut c, sx - 3.4, cy - 6.4, sx - 3.4, cy - 12.0, 1.5, rw_core.with_a(shade, 0.95))
+                rw_render.line(mut c, sx + 3.4, cy - 6.4, sx + 3.4, cy - 12.0, 1.5, rw_core.with_a(shade, 0.95))
+                rw_render.circle(mut c, sx - 3.4, cy - 12.6, 2.1, white)
+                rw_render.circle(mut c, sx + 3.4, cy - 12.6, 2.1, white)
+                rw_render.circle(mut c, sx - 3.4 + f * 0.6, cy - 12.4, 0.95, eye)
+                rw_render.circle(mut c, sx + 3.4 + f * 0.6, cy - 12.4, 0.95, eye)
+            }
+            .Fox => {
+                let fur = rw_core.rgb(0.90, 0.95, 1.0)
+                let shade = rw_core.rgb(0.68, 0.80, 0.95)
+                let tip = rw_core.rgb(0.42, 0.60, 0.86)
+                let ear_in = rw_core.rgb(0.58, 0.76, 0.95)
+                let trot = std.f32.sin(phase * 2.4) * 2.0
+                let cy = sy - 13.0 - std.f32.sin(phase * 1.8) * 1.0
+                rw_render.ellipse(mut c, sx, sy - 1.0, 13.0, 3.2, rw_core.rgba(0.05, 0.04, 0.10, 0.20))
+                rw_render.circle(mut c, sx - f * 10.0, cy - 1.0, 4.4, fur)
+                rw_render.circle(mut c, sx - f * 14.2, cy - 4.4, 3.8, fur)
+                rw_render.circle(mut c, sx - f * 17.4, cy - 7.0, 2.9, rw_core.with_a(tip, 0.96))
+                rw_render.line(mut c, sx - f * 4.2, cy + 4.6, sx - f * 4.2 + trot, sy - 1.0, 2.2, rw_core.with_a(shade, 0.95))
+                rw_render.line(mut c, sx + f * 4.2, cy + 4.6, sx + f * 4.2 + trot, sy - 1.0, 2.2, rw_core.with_a(shade, 0.95))
+                rw_render.ellipse(mut c, sx, cy + 1.0, 11.0, 6.2, fur)
+                rw_render.ellipse(mut c, sx - f * 1.6, cy - 1.6, 7.6, 3.2, rw_core.with_a(shade, 0.52))
+                rw_render.tri(mut c, sx + f * 4.2, cy - 9.0, sx + f * 3.8, cy - 15.4, sx + f * 8.8, cy - 10.2, fur)
+                rw_render.tri(mut c, sx + f * 8.0, cy - 9.6, sx + f * 10.6, cy - 14.4, sx + f * 11.6, cy - 8.4, fur)
+                rw_render.tri(mut c, sx + f * 5.0, cy - 10.0, sx + f * 4.8, cy - 13.6, sx + f * 7.4, cy - 10.6, rw_core.with_a(ear_in, 0.86))
+                rw_render.circle(mut c, sx + f * 8.0, cy - 5.4, 5.4, fur)
+                rw_render.ellipse(mut c, sx + f * 12.2, cy - 3.8, 3.4, 2.0, fur)
+                rw_render.circle(mut c, sx + f * 15.0, cy - 3.6, 1.0, rw_core.with_a(eye, 0.95))
+                rw_render.circle(mut c, sx + f * 10.2, cy - 6.0, 1.2, eye)
+            }
+        }
+        rw_render.pop(mut c)
+    }
+}

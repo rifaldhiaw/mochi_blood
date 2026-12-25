@@ -1,0 +1,136 @@
+// owns: one-shot sound cue catalog (typed SfxId), sample names, output gains, stable wire codes
+// reads: nothing
+// writes: nothing
+// invariants: SFX_COUNT == ALL_SFX.len; every SfxId appears once; sample names map to baked WAVs
+namespace rw_content
+
+@derive(Copy, Eq)
+pub enum SfxId {
+    Jump
+    DoubleJump
+    LandSoft
+    LandHard
+    Cuddle
+    EatBerry
+    EatMoth
+    PlaceBall
+    PlaceBerry
+    PlaceFire
+    PlaceFeather
+    PlaceLantern
+    PlaceTreat
+    BallBounce
+    BallNudge
+    CreatureCall
+    Fall
+    Back
+    Cosy
+    WatchOn
+    WatchOff
+    UiTap
+    UiOpen
+    UiClose
+    UiSelect
+    PetPurr
+    PetTrill
+    PetHum
+    PetMrrp
+    PetTurn
+    RunStep
+    RunStop
+    LeafRustle
+    WishNew
+    WishKept
+    WishLapse
+    CollectNew
+}
+
+pub const SFX_COUNT: u64 = 37u64
+
+pub const ALL_SFX: [SfxId; 37] = [
+    .Jump, .DoubleJump, .LandSoft, .LandHard, .Cuddle, .EatBerry, .EatMoth,
+    .PlaceBall, .PlaceBerry, .PlaceFire, .PlaceFeather, .PlaceLantern, .PlaceTreat,
+    .BallBounce, .BallNudge, .CreatureCall, .Fall, .Back, .Cosy, .WatchOn, .WatchOff,
+    .UiTap, .UiOpen, .UiClose, .UiSelect, .PetPurr, .PetTrill, .PetHum, .PetMrrp,
+    .PetTurn, .RunStep, .RunStop, .LeafRustle, .WishNew, .WishKept, .WishLapse, .CollectNew,
+]
+
+// Wire code = index in ALL_SFX (0..SFX_COUNT-1). JS protocol maps the code to a sample.
+pub fn sfx_code(id: SfxId) -> u32 {
+    for i in 0..ALL_SFX.len() {
+        if ALL_SFX[i] == id { return i.to_u32() }
+    }
+    0u32
+}
+
+pub fn sfx_sample(id: SfxId) -> str {
+    match id {
+        .Jump => "jump"
+        .DoubleJump => "double-jump"
+        .LandSoft => "land-soft"
+        .LandHard => "land-hard"
+        .Cuddle => "cuddle"
+        .EatBerry => "eat-berry"
+        .EatMoth => "eat-moth"
+        .PlaceBall => "place-ball"
+        .PlaceBerry => "place-berry"
+        .PlaceFire => "place-fire"
+        .PlaceFeather => "place-feather"
+        .PlaceLantern => "place-lantern"
+        .PlaceTreat => "place-treat"
+        .BallBounce => "ball-bounce"
+        .BallNudge => "ball-nudge"
+        .CreatureCall => "creature-call"
+        .Fall => "fall"
+        .Back => "back"
+        .Cosy => "cosy"
+        .WatchOn => "watch-on"
+        .WatchOff => "watch-off"
+        .UiTap => "ui-tap"
+        .UiOpen => "ui-open"
+        .UiClose => "ui-close"
+        .UiSelect => "ui-select"
+        .PetPurr => "pet-purr"
+        .PetTrill => "pet-trill"
+        .PetHum => "pet-hum"
+        .PetMrrp => "pet-mrrp"
+        .PetTurn => "pet-turn"
+        .RunStep => "run-step"
+        .RunStop => "run-stop"
+        .LeafRustle => "leaf-rustle"
+        .WishNew => "wish-new"
+        .WishKept => "wish-kept"
+        .WishLapse => "wish-lapse"
+        .CollectNew => "collect-new"
+    }
+}
+
+pub fn sfx_gain(id: SfxId) -> f32 {
+    match id {
+        .UiTap | .UiOpen | .UiClose | .UiSelect => 0.55
+        .Jump | .DoubleJump | .LandSoft => 0.65
+        .LandHard | .Fall | .Back => 0.8
+        .RunStep | .RunStop | .PetTurn => 0.35
+        .PetPurr | .Cosy | .Cuddle => 0.7
+        .WishKept | .CollectNew | .WishNew => 0.85
+        .WishLapse => 0.6
+        _ => 0.75
+    }
+}
+
+@derive(Copy)
+pub struct CueList {
+    ids: [SfxId; 6]
+    n: u64
+}
+
+pub fn cues_empty() -> CueList {
+    CueList { ids: [.Jump, .Jump, .Jump, .Jump, .Jump, .Jump], n: 0u64 }
+}
+
+pub fn cue_push(mut c: CueList, id: SfxId) {
+    if c.n < 6u64 {
+        c.ids[c.n] = id
+        c.n += 1u64
+    }
+}

@@ -1,0 +1,29 @@
+// owns: checks that the sound panel registers toggles and sliders for all three channels (Music, Ambience, Effects)
+// reads: rw_ui (sound panel), rw_audio
+// writes: nothing
+// invariants: every channel has one toggle and one slider region
+namespace rw_ui
+
+test "sound panel registers channel toggles and sliders" {
+    let c = rw_render.cmd_new(8192u64)
+    let r = regions_empty()
+    let t = theme_for(rw_content.palette_at(0.5))
+    let tray = tray_rect(rw_core.rect(0.0, 0.0, 960.0, 600.0))
+    let audio = rw_audio.audio_new()
+    draw_sound(mut c, mut r, tray, t, audio, 1.0)
+    let mut_toggles = 0u64
+    let mut_sliders = 0u64
+    for i in 0..r.n {
+        let reg = r.list[i]
+        if reg.action is .ToggleSound(ch) {
+            assert ch == .Ambience || ch == .Sfx || ch == .Music
+            mut_toggles += 1u64
+        }
+        if reg.slider is .Some(ch) {
+            assert ch == .Ambience || ch == .Sfx || ch == .Music
+            mut_sliders += 1u64
+        }
+    }
+    assert mut_toggles == 3u64 && mut_sliders == 3u64
+    assert r.n == 7u64
+}

@@ -1,0 +1,25 @@
+// owns: backdrop draw checks: city/meadow/grove/shore/aurora backdrops emit commands within budget and thin at edges
+// reads: rw_render (backdrop), rw_content, rw_player
+// writes: nothing
+// invariants: every biome draws details; edge presence reduces city commands; sky buffer stays below byte cap
+namespace rw_render
+
+test "backdrops draw for every biome and city thins near edges" {
+    let c = cmd_new(65536u64)
+    let cam = rw_player.camera_new(0.0, 300.0)
+    let biomes: [rw_content.Biome; 5] = [.City, .Meadow, .Grove, .Shore, .Aurora]
+    for b in biomes {
+        cmd_clear(mut c)
+        let pal = rw_content.palette_at_biome(0.5, b)
+        draw_backdrop(mut c, pal, b, 1.0, cam.x, cam.y, 1.0)
+        assert cmd_count(c) > 3u64 && !cmd_full(c)
+        assert cmd_byte_len(c) < 32768u64
+    }
+    cmd_clear(mut c)
+    let pal = rw_content.palette_at_biome(0.3, .City)
+    draw_backdrop(mut c, pal, .City, 0.05, cam.x, cam.y, 1.0)
+    let thin = cmd_count(c)
+    cmd_clear(mut c)
+    draw_backdrop(mut c, pal, .City, 1.0, cam.x, cam.y, 1.0)
+    assert thin < cmd_count(c)
+}

@@ -1,0 +1,271 @@
+// owns: persistent world fixtures: the home platform, the spot book (discovered spots + home nest), discovery, explore/rest picks, emergent nest
+// reads: rw_world Platform list, rw_content spots/biomes, rw_core.rng
+// writes: Book passed `mut` (records capped at 8, preallocated)
+// invariants: spot ids are pure per platform; nest only forms at a cozy spot; records never exceed MAX_RECORDS
+namespace rw_world
+
+pub const MAX_RECORDS: u64 = 8u64
+pub const DISCOVER_RADIUS: f32 = 52.0
+pub const NEST_SLEEP_RADIUS: f32 = 70.0
+pub const EXPLORE_RANGE: f32 = 1500.0
+const SPOT_MAX_DY: f32 = 260.0
+const REST_RANGE: f32 = 900.0
+const NEST_SLEEP_COUNT: u32 = 2u32
+
+pub fn home_plate() -> Platform {
+    let p = platform_new(-700.0, GROUND_Y, 1600.0, .City)
+    p.home = true
+    p
+}
+
+@derive(Copy)
+pub struct SpotRecord {
+    id: u64
+    kind: rw_content.SpotKind
+    x: f32
+    y: f32
+    plat_x: f32
+    plat_y: f32
+    plat_w: f32
+    biome: rw_content.Biome
+    visits: u32
+    slept: u32
+}
+
+pub struct Book {
+    records: Vec<SpotRecord>
+    has_nest: bool
+    nest: rw_content.Spot
+    nest_biome: rw_content.Biome
+    discoveries: u32
+}
+
+pub fn book_new() -> Book {
+    Book {
+        records: Vec.with_capacity<SpotRecord>(MAX_RECORDS)
+        has_nest: false
+        nest: rw_content.spot_none()
+        nest_biome: .City
+        discoveries: 0u32
+    }
+}
+
+pub fn spot_of_platform(p: Platform) -> rw_content.Spot {
+    rw_content.spot_for_rect(p.x, p.y, p.w, p.biome, p.home)
+}
+
+priv fn has_nest(b: Book) -> bool { b.has_nest }
+
+pub fn nest_spot(b: Book) -> rw_content.Spot {
+    if b.has_nest { b.nest } else { rw_content.spot_none() }
+}
+
+pub fn known_count(b: Book) -> u64 { b.records.len() }
+
+pub fn discovery_count(b: Book) -> u32 { b.discoveries }
+
+pub fn at_nest(b: Book, px: f32, py: f32) -> bool {
+    if !b.has_nest { return false }
+    rw_core.absf(px - b.nest.x) <= NEST_SLEEP_RADIUS && rw_core.absf(py - b.nest.y) <= 45.0
+}
+
+priv fn find_record(b: Book, id: u64) -> u64 {
+    for i in 0..b.records.len() {
+        if b.records[i].id == id { return i }
+    }
+    MAX_RECORDS
+}
+
+pub fn is_known(b: Book, id: u64) -> bool { find_record(b, id) < MAX_RECORDS }
+
+priv fn remember_new(mut b: Book, sp: rw_content.Spot, biome: rw_content.Biome) {
+    if b.records.len() >= MAX_RECORDS {
+        let _ = b.records.try_remove(0u64)
+    }
+    b.records.push(SpotRecord {
+        id: sp.id
+        kind: sp.kind
+        x: sp.x
+        y: sp.y
+        plat_x: sp.plat_x
+        plat_y: sp.plat_y
+        plat_w: sp.plat_w
+        biome
+        visits: 1u32
+        slept: 0u32
+    })
+    b.discoveries += 1u32
+}
+
+pub fn discover_near(mut b: Book, platforms: [Platform], px: f32, py: f32) -> rw_content.Spot {
+    for p in platforms {
+        let sp = spot_of_platform(p)
+        if sp.valid && !is_known(b, sp.id) {
+            let dx = sp.x - px
+            let dy = sp.y - py
+            if dx * dx + dy * dy <= DISCOVER_RADIUS * DISCOVER_RADIUS {
+                remember_new(mut b, sp, p.biome)
+                return sp
+            }
+        }
+    }
+    rw_content.spot_none()
+}
+
+pub fn pick_explore_target(b: Book, platforms: [Platform], biome: rw_content.Biome, px: f32, py: f32) -> rw_content.Spot {
+    let best = rw_content.spot_none()
+    let mut_best_d = EXPLORE_RANGE * EXPLORE_RANGE
+    for p in platforms {
+        if p.biome != biome { continue }
+        let sp = spot_of_platform(p)
+        if sp.valid && !is_known(b, sp.id) {
+            let dx = sp.x - px
+            let dy = sp.y - py
+            if rw_core.absf(dy) <= SPOT_MAX_DY {
+                let d = dx * dx + dy * dy
+                if d > 30.0 * 30.0 && d < mut_best_d {
+                    mut_best_d = d
+                    best = sp
+                }
+            }
+        }
+    }
+    best
+}
+
+pub fn pick_rest_spot(b: Book, platforms: [Platform], biome: rw_content.Biome, px: f32, py: f32) -> rw_content.Spot {
+    let best = rw_content.spot_none()
+    let mut_best_score: f32 = 1000000.0
+    for p in platforms {
+        if p.biome != biome { continue }
+        let sp = spot_of_platform(p)
+        if sp.valid && rw_content.spot_cozy(sp.kind) {
+            let dx = sp.x - px
+            let dy = sp.y - py
+            let dist = std.f32.sqrt(dx * dx + dy * dy)
+            if dist <= REST_RANGE {
+                let bonus: f32 = match sp.kind {
+                    .Den => 160.0
+                    .Warm => 80.0
+                    .Shelter => 0.0
+                    _ => 0.0
+                }
+                let score = dist - bonus
+                if score < mut_best_score {
+                    mut_best_score = score
+                    best = sp
+                }
+            }
+        }
+    }
+    best
+}
+
+@derive(Copy, Eq)
+pub enum SleepOutcome { None, SleptSpot, NestFormed, AtNest }
+
+pub fn note_sleep_near(mut b: Book, platforms: [Platform], px: f32, py: f32) -> SleepOutcome {
+    for p in platforms {
+        let sp = spot_of_platform(p)
+        if !sp.valid { continue }
+        let dx = sp.x - px
+        let dy = sp.y - py
+        if rw_core.absf(dx) <= NEST_SLEEP_RADIUS && rw_core.absf(dy) <= 50.0 {
+            if b.has_nest && b.nest.id == sp.id {
+                return .AtNest
+            }
+            let idx = find_record(b, sp.id)
+            if idx < MAX_RECORDS {
+                let r = b.records[idx]
+                let slept = r.slept + 1u32
+                b.records[idx] = SpotRecord {
+                    id: r.id
+                    kind: r.kind
+                    x: r.x
+                    y: r.y
+                    plat_x: r.plat_x
+                    plat_y: r.plat_y
+                    plat_w: r.plat_w
+                    biome: r.biome
+                    visits: r.visits
+                    slept
+                }
+                if slept >= NEST_SLEEP_COUNT && rw_content.spot_cozy(sp.kind) {
+                    b.has_nest = true
+                    b.nest = sp
+                    b.nest_biome = p.biome
+                    return .NestFormed
+                }
+                return .SleptSpot
+            }
+        }
+    }
+    .None
+}
+
+pub fn book_establish_home(mut b: Book) -> rw_content.Spot {
+    let home = home_plate()
+    let sp = spot_of_platform(home)
+    if sp.valid {
+        remember_new(mut b, sp, .City)
+        let _ = make_nest(mut b, sp, .City)
+    }
+    sp
+}
+
+pub fn make_nest(mut b: Book, sp: rw_content.Spot, biome: rw_content.Biome) -> bool {
+    if !sp.valid || !rw_content.spot_cozy(sp.kind) { return false }
+    b.has_nest = true
+    b.nest = sp
+    b.nest_biome = biome
+    true
+}
+
+@derive(Copy)
+pub struct PlaceChoices {
+    kinds: [rw_content.SpotKind; 7]
+    n: u64
+}
+
+// Undiscovered spot kinds within wish reach in the given biome.
+pub fn available_places(b: Book, platforms: [Platform], biome: rw_content.Biome, px: f32, py: f32) -> PlaceChoices {
+    let mut_out = PlaceChoices { kinds: [.Den, .Den, .Den, .Den, .Den, .Den, .Den], n: 0u64 }
+    for p in platforms {
+        if p.biome != biome { continue }
+        let sp = spot_of_platform(p)
+        if !sp.valid || is_known(b, sp.id) { continue }
+        let dx = sp.x - px
+        let dy = sp.y - py
+        if rw_core.absf(dy) > rw_content.PLACE_MAX_DY { continue }
+        if dx * dx + dy * dy > rw_content.PLACE_RANGE * rw_content.PLACE_RANGE { continue }
+        let mut_dup = false
+        for k in 0..mut_out.n {
+            if mut_out.kinds[k] == sp.kind { mut_dup = true }
+        }
+        if !mut_dup && mut_out.n < 7u64 {
+            mut_out.kinds[mut_out.n] = sp.kind
+            mut_out.n += 1u64
+        }
+    }
+    mut_out
+}
+
+// Nearest undiscovered spot of `kind` in reach of the player (for place wish cues).
+pub fn place_target(b: Book, platforms: [Platform], biome: rw_content.Biome, kind: rw_content.SpotKind, px: f32, py: f32) -> rw_content.Spot {
+    let best = rw_content.spot_none()
+    let mut_best_d = rw_content.PLACE_RANGE * rw_content.PLACE_RANGE
+    for p in platforms {
+        if p.biome != biome { continue }
+        let sp = spot_of_platform(p)
+        if !sp.valid || sp.kind != kind || is_known(b, sp.id) { continue }
+        let dx = sp.x - px
+        let dy = sp.y - py
+        if rw_core.absf(dy) > rw_content.PLACE_MAX_DY { continue }
+        let d = dx * dx + dy * dy
+        if d < mut_best_d {
+            mut_best_d = d
+            best = sp
+        }
+    }
+    best
+}

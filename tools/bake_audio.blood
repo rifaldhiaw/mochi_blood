@@ -1,0 +1,246 @@
+// owns: native audio bake tool: synthesizes every SfxId cue and five biome ambience loop WAVs into the output directory
+// reads: rw_content cues (SfxId, sample names), std.os args, std.sys.Fs
+// writes: <outdir>/sfx/*.wav and <outdir>/ambience/*.wav (deterministic PCM)
+// invariants: exhaustive match over SfxId; outputs are byte-identical for the same compiler and code
+namespace tools.bake_audio
+
+const SFX_RATE: u32 = 22050u32
+const AMB_RATE: u32 = 16000u32
+const AMB_SECONDS: f32 = 4.0
+
+@overflow(wrap)
+priv fn noise(i: u64, seed: u64) -> f32 {
+    let v = rw_core.mix64(i * 0x9E3779B97F4A7C15u64 + seed * 131u64 + 7u64)
+    (v >> 40u64).to_u32().to_f32() / 8388608.0 - 1.0
+}
+
+priv fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+priv fn push_sample(mut pcm: std.bytes.Bytes, x: f32) {
+    let v = clampf(x, -1.0, 1.0)
+    let s: i16 = (v * 32767.0).to_i16()
+    pcm.push_u16_le(s.to_u16())
+}
+
+priv fn wave_val(wave: u8, phase: f32) -> f32 {
+    if wave == 0u8 {
+        std.f32.sin(phase * rw_core.TAU)
+    } else if wave == 1u8 {
+        let x = phase - std.f32.floor(phase)
+        (std.f32.abs(x - 0.5) * 4.0 - 1.0) * -1.0
+    } else {
+        let s = std.f32.sin(phase * rw_core.TAU)
+        if s > 0.35 { 0.7 } else if s < - 0.35 { -0.7 } else { s }
+    }
+}
+
+priv fn pcm_tone(mut pcm: std.bytes.Bytes, rate: u32, dur: f32, f0: f32, f1: f32, wave: u8, vol: f32, attack: f32, curve: f32) {
+    let n = (dur * rate.to_f32()).to_u64()
+    let mut_phase: f32 = 0.0
+    let r = rate.to_f32()
+    for i in 0..n {
+        let t = i.to_f32() / r
+        let k = t / dur
+        let f = f0 + (f1 - f0) * k
+        mut_phase += f / r
+        let env = if t < attack { t / attack } else { 1.0 }
+        let fade = 1.0 - k
+        let v = wave_val(wave, mut_phase) * vol * env * fade * fade * curve
+        push_sample(mut pcm, v)
+    }
+}
+
+priv fn pcm_noise(mut pcm: std.bytes.Bytes, rate: u32, dur: f32, vol: f32, lp_a: f32, swell_hz: f32, seed: u64) {
+    let n = (dur * rate.to_f32()).to_u64()
+    let r = rate.to_f32()
+    let mut_lp: f32 = 0.0
+    for i in 0..n {
+        let w = noise(i, seed)
+        mut_lp += (w - mut_lp) * lp_a
+        let out = w * 0.35 + mut_lp * 0.65
+        let mut_v = out * vol
+        if swell_hz > 0.0 {
+            let t = i.to_f32() / r
+            mut_v *= 0.55 + 0.45 * std.f32.sin(t * swell_hz * rw_core.TAU)
+        }
+        push_sample(mut pcm, mut_v)
+    }
+}
+
+priv fn pcm_purr(mut pcm: std.bytes.Bytes, rate: u32, dur: f32, vol: f32, seed: u64) {
+    let n = (dur * rate.to_f32()).to_u64()
+    let r = rate.to_f32()
+    let mut_phase: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / r
+        let k = t / dur
+        let wobble = 0.5 + 0.5 * std.f32.sin(t * 26.0 * rw_core.TAU)
+        mut_phase += (58.0 + wobble * 6.0 + noise(i / 400u64, seed) * 3.0) / r
+        let env = (1.0 - k) * (0.6 + 0.4 * wobble)
+        push_sample(mut pcm, wave_val(1u8, mut_phase) * vol * env)
+    }
+}
+
+priv fn write_wav(path: str, pcm: std.bytes.Bytes, rate: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data_len = pcm.len().to_u32()
+    let w = std.bytes.Bytes.with_capacity(44u64 + pcm.len())
+    w.push_bytes(b"RIFF")
+    w.push_u32_le(36u32 + data_len)
+    w.push_bytes(b"WAVE")
+    w.push_bytes(b"fmt ")
+    w.push_u32_le(16u32)
+    w.push_u16_le(1u16)
+    w.push_u16_le(1u16)
+    w.push_u32_le(rate)
+    w.push_u32_le(rate * 2u32)
+    w.push_u16_le(2u16)
+    w.push_u16_le(16u16)
+    w.push_bytes(b"data")
+    w.push_u32_le(data_len)
+    w.push_bytes(pcm.view_of())
+    std.sys.Fs.write(path, w.into_vec())?
+}
+
+priv fn tone(mut pcm: std.bytes.Bytes, f0: f32, f1: f32, dur: f32, vol: f32, wave: u8) {
+    pcm_tone(mut pcm, SFX_RATE, dur, f0, f1, wave, vol, 0.008, 1.0)
+}
+
+priv fn two_tone(mut pcm: std.bytes.Bytes, f1a: f32, f1b: f32, d1: f32, f2a: f32, f2b: f32, d2: f32, vol: f32, wave: u8) {
+    pcm_tone(mut pcm, SFX_RATE, d1, f1a, f1b, wave, vol, 0.006, 1.0)
+    pcm_tone(mut pcm, SFX_RATE, d2, f2a, f2b, wave, vol * 0.95, 0.006, 1.0)
+}
+
+priv fn chime3(mut pcm: std.bytes.Bytes, fa: f32, fb: f32, fc: f32) {
+    pcm_tone(mut pcm, SFX_RATE, 0.12, fa, fa, 0u8, 0.24, 0.01, 1.0)
+    pcm_tone(mut pcm, SFX_RATE, 0.12, fb, fb, 0u8, 0.24, 0.01, 1.0)
+    pcm_tone(mut pcm, SFX_RATE, 0.22, fc, fc, 0u8, 0.24, 0.01, 1.0)
+}
+
+priv fn chime4(mut pcm: std.bytes.Bytes) {
+    pcm_tone(mut pcm, SFX_RATE, 0.12, 523.25, 523.25, 0u8, 0.26, 0.01, 1.0)
+    pcm_tone(mut pcm, SFX_RATE, 0.12, 659.25, 659.25, 0u8, 0.26, 0.01, 1.0)
+    pcm_tone(mut pcm, SFX_RATE, 0.12, 783.99, 783.99, 0u8, 0.26, 0.01, 1.0)
+    pcm_tone(mut pcm, SFX_RATE, 0.3, 1046.5, 1046.5, 0u8, 0.26, 0.01, 1.0)
+}
+
+priv fn noise_hit(mut pcm: std.bytes.Bytes, dur: f32, vol: f32, lp_a: f32, seed: u64) {
+    pcm_noise(mut pcm, SFX_RATE, dur, vol, lp_a, 0.0, seed)
+}
+
+priv fn synth_cue(id: rw_content.SfxId) -> std.bytes.Bytes {
+    let pcm = std.bytes.Bytes.with_capacity(44100u64)
+    match id {
+        .Jump => tone(mut pcm, 300.0, 640.0, 0.13, 0.42, 0u8)
+        .DoubleJump => two_tone(mut pcm, 420.0, 720.0, 0.08, 640.0, 920.0, 0.1, 0.32, 1u8)
+        .LandSoft => noise_hit(mut pcm, 0.09, 0.35, 0.12, 11u64)
+        .LandHard => { noise_hit(mut pcm, 0.16, 0.55, 0.08, 12u64); pcm_tone(mut pcm, SFX_RATE, 0.12, 130.0, 70.0, 0u8, 0.35, 0.004, 1.0) }
+        .Cuddle => two_tone(mut pcm, 620.0, 680.0, 0.16, 780.0, 740.0, 0.2, 0.3, 0u8)
+        .EatBerry => two_tone(mut pcm, 520.0, 380.0, 0.09, 400.0, 280.0, 0.1, 0.33, 1u8)
+        .EatMoth => tone(mut pcm, 760.0, 900.0, 0.08, 0.25, 0u8)
+        .PlaceBall | .PlaceBerry | .PlaceTreat => tone(mut pcm, 360.0, 520.0, 0.11, 0.3, 1u8)
+        .PlaceFire => { noise_hit(mut pcm, 0.22, 0.3, 0.2, 21u64); tone(mut pcm, 220.0, 330.0, 0.16, 0.22, 0u8) }
+        .PlaceLantern => tone(mut pcm, 660.0, 880.0, 0.26, 0.28, 0u8)
+        .PlaceFeather => tone(mut pcm, 880.0, 560.0, 0.14, 0.2, 0u8)
+        .BallBounce => tone(mut pcm, 480.0, 260.0, 0.09, 0.32, 1u8)
+        .BallNudge => tone(mut pcm, 640.0, 520.0, 0.05, 0.24, 1u8)
+        .CreatureCall => two_tone(mut pcm, 880.0, 980.0, 0.08, 780.0, 700.0, 0.1, 0.26, 0u8)
+        .Fall => tone(mut pcm, 700.0, 180.0, 0.38, 0.32, 0u8)
+        .Back => tone(mut pcm, 320.0, 620.0, 0.22, 0.28, 0u8)
+        .Cosy => chime3(mut pcm, 392.0, 494.0, 587.0)
+        .WatchOn => two_tone(mut pcm, 440.0, 440.0, 0.1, 660.0, 660.0, 0.14, 0.26, 0u8)
+        .WatchOff => two_tone(mut pcm, 660.0, 660.0, 0.1, 440.0, 440.0, 0.14, 0.24, 0u8)
+        .UiTap => tone(mut pcm, 900.0, 760.0, 0.045, 0.25, 1u8)
+        .UiOpen => tone(mut pcm, 520.0, 760.0, 0.09, 0.25, 0u8)
+        .UiClose => tone(mut pcm, 720.0, 480.0, 0.09, 0.23, 0u8)
+        .UiSelect => tone(mut pcm, 740.0, 980.0, 0.08, 0.26, 1u8)
+        .PetPurr => pcm_purr(mut pcm, SFX_RATE, 0.55, 0.36, 31u64)
+        .PetTrill => { pcm_purr(mut pcm, SFX_RATE, 0.24, 0.28, 32u64); tone(mut pcm, 720.0, 960.0, 0.12, 0.22, 0u8) }
+        .PetHum => pcm_tone(mut pcm, SFX_RATE, 0.34, 240.0, 300.0, 0u8, 0.26, 0.05, 1.0)
+        .PetMrrp => two_tone(mut pcm, 520.0, 700.0, 0.08, 700.0, 620.0, 0.12, 0.28, 1u8)
+        .PetTurn => noise_hit(mut pcm, 0.1, 0.22, 0.3, 41u64)
+        .RunStep => noise_hit(mut pcm, 0.05, 0.2, 0.2, 42u64)
+        .RunStop => noise_hit(mut pcm, 0.09, 0.24, 0.1, 43u64)
+        .LeafRustle => { noise_hit(mut pcm, 0.14, 0.3, 0.55, 51u64); noise_hit(mut pcm, 0.12, 0.22, 0.65, 52u64) }
+        .WishNew => chime3(mut pcm, 523.25, 659.25, 783.99)
+        .WishKept => chime4(mut pcm)
+        .WishLapse => two_tone(mut pcm, 440.0, 440.0, 0.16, 330.0, 330.0, 0.22, 0.22, 0u8)
+        .CollectNew => chime3(mut pcm, 880.0, 1174.7, 1318.5)
+    }
+    pcm
+}
+
+priv fn synth_ambience(name: str) -> std.bytes.Bytes {
+    let pcm = std.bytes.Bytes.with_capacity(140000u64)
+    let sr = AMB_RATE
+    if name == "city" {
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.22, 0.42, 0.0, 101u64)
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.1, 0.05, 0.0, 102u64)
+        pcm_tone(mut pcm, sr, AMB_SECONDS, 55.0, 55.0, 0u8, 0.06, 0.2, 1.0)
+    } else if name == "meadow" {
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.14, 0.06, 0.31, 111u64)
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.05, 0.5, 0.0, 112u64)
+    } else if name == "grove" {
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.12, 0.3, 0.22, 121u64)
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.1, 0.04, 0.17, 122u64)
+    } else if name == "shore" {
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.26, 0.12, 0.25, 131u64)
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.08, 0.6, 0.25, 132u64)
+    } else {
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.16, 0.08, 0.19, 141u64)
+        pcm_noise(mut pcm, sr, AMB_SECONDS, 0.07, 0.35, 0.13, 142u64)
+    }
+    pcm
+}
+
+priv fn synth_music() -> std.bytes.Bytes {
+    let pcm = std.bytes.Bytes.with_capacity(140000u64)
+    let sr = AMB_RATE
+    let n = (AMB_SECONDS * sr.to_f32()).to_u64()
+    let r = sr.to_f32()
+    for i in 0..n {
+        let t = i.to_f32() / r
+        let swell = 0.55 + 0.45 * std.f32.sin(t * 0.25 * rw_core.TAU - 1.5708)
+        let a = std.f32.sin(t * 262.0 * rw_core.TAU) * 0.06
+        let b = std.f32.sin(t * 330.0 * rw_core.TAU) * 0.045
+        let c = std.f32.sin(t * 392.0 * rw_core.TAU) * 0.045
+        let d = std.f32.sin(t * 524.0 * rw_core.TAU) * 0.03
+        push_sample(mut pcm, (a + b + c + d) * swell)
+    }
+    pcm
+}
+
+priv fn bake_all(outdir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sfx_dir = "$outdir/sfx"
+    let amb_dir = "$outdir/ambience"
+    std.sys.Fs.make_dir_all(sfx_dir)?
+    std.sys.Fs.make_dir_all(amb_dir)?
+    for i in 0..rw_content.ALL_SFX.len() {
+        let id = rw_content.ALL_SFX[i]
+        let name = rw_content.sfx_sample(id)
+        let pcm = synth_cue(id)
+        write_wav("$sfx_dir/$name.wav", pcm, SFX_RATE)?
+    }
+    let beds: [str; 5] = ["city", "meadow", "grove", "shore", "aurora"]
+    for i in 0..5u64 {
+        let name = beds[i]
+        let pcm = synth_ambience(name)
+        write_wav("$amb_dir/$name.wav", pcm, AMB_RATE)?
+    }
+    write_wav("$amb_dir/music.wav", synth_music(), AMB_RATE)?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    let outdir = if args.len() > 0u64 { args[0u64] } else { "web/assets" }
+    try {
+        bake_all(outdir)?
+        0u8
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("bake_audio failed: $e")
+            1u8
+        }
+    }
+}

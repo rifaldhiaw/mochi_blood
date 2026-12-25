@@ -1,0 +1,19 @@
+// owns: checks for the bounded game-event queue
+// reads: rw_app (events)
+// writes: nothing
+// invariants: pushes past capacity are dropped without growing the queue
+namespace rw_app
+
+test "event queue keeps order and caps at capacity" {
+    let q = events_new()
+    events_push(mut q, .Cue(.Jump))
+    events_push(mut q, .Toast(.Morning))
+    events_push(mut q, .PetSignal(.Cuddle))
+    assert events_len(q) == 3u64
+    assert q.items[0u64] is .Cue(id) && id == rw_content.SfxId.Jump
+    assert q.items[1u64] is .Toast(t) && t == rw_content.Toast.Morning
+    for _ in 0..100u64 { events_push(mut q, .Cue(.UiTap)) }
+    assert events_len(q) == EVENT_CAP
+    events_clear(mut q)
+    assert events_len(q) == 0u64
+}

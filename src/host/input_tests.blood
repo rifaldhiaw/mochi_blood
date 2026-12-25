@@ -1,0 +1,81 @@
+// owns: checks for key bindings, input pump region resolution, drag sliders, touch joystick and focus keys
+// reads: rw_host (input, device), rw_ui
+// writes: nothing
+// invariants: region clicks emit the region's own action; focus keys never need panel-specific code
+namespace rw_host
+
+test "key bindings map both keyboard and arrow codes" {
+    assert key_from_code(65u32) is .Some(k) && k == Key.Left
+    assert key_from_code(1001u32) is .Some(k) && k == Key.Left
+    assert key_from_code(32u32) is .Some(k) && k == Key.Jump
+    assert key_from_code(86u32) is .Some(k) && k == Key.Watch
+    assert key_from_code(9999u32) is .None
+    assert input_kind_from_code(input_kind_code(.PointerDown)) is .Some(k) && k == InputKind.PointerDown
+    assert input_kind_from_code(0u32) is .None
+    for i in 0..8u64 {
+        let k = ALL_INPUT_KINDS[i]
+        assert input_kind_code(k) == i.to_u32() + 1u32
+        assert input_kind_from_code(input_kind_code(k)) is .Some(k2) && k2 == k
+        assert input_kind_name(k).len() > 0u64
+    }
+}
+
+test "clicking a region emits its action and missing closes the panel" {
+    let inp = input_new()
+    let dev = device_new()
+    let ui = rw_ui.ui_new()
+    let _ = rw_ui.regions_push(mut ui.regions, .DockToggle, .OpenFromDock(.Items), rw_core.rect(100.0, 10.0, 40.0, 40.0), true)
+    let _ = input_push(mut inp, .PointerDown, 1u32, 0u32, 120.0, 30.0)
+    let f = pump(mut inp, mut dev, mut ui, false)
+    assert f.action_n == 1u64 && f.actions[0u64] is .OpenFromDock(p) && p == .Items
+    assert !f.tap_valid
+    let dev2 = device_new()
+    let ui2 = rw_ui.ui_new()
+    ui2.panel = .Items
+    let _ = input_push(mut inp, .PointerDown, 2u32, 0u32, 500.0, 500.0)
+    let f2 = pump(mut inp, mut dev2, mut ui2, false)
+    assert f2.action_n == 1u64 && f2.actions[0u64] is .ClosePanel
+    assert !f2.tap_valid
+}
+
+test "slider drag emits volume fractions and touch moves split by half" {
+    let inp = input_new()
+    let dev = device_new()
+    device_set_view(mut dev, 0.0, 0.0, 960.0, 600.0, true)
+    let ui = rw_ui.ui_new()
+    let _ = rw_ui.regions_push_slider(mut ui.regions, .SoundSlider(.Sfx), rw_core.rect(100.0, 100.0, 200.0, 20.0), .Sfx)
+    let _ = input_push(mut inp, .PointerDown, 5u32, 0u32, 150.0, 110.0)
+    let f = pump(mut inp, mut dev, mut ui, false)
+    assert f.action_n == 1u64 && f.actions[0u64] is .SetVolume(ch, v) && ch == .Sfx && rw_core.absf(v - 0.25) < 0.01
+    let _ = input_push(mut inp, .PointerMove, 5u32, 0u32, 250.0, 110.0)
+    let f2 = pump(mut inp, mut dev, mut ui, false)
+    assert f2.actions[0u64] is .SetVolume(ch, v) && ch == .Sfx && rw_core.absf(v - 0.75) < 0.01
+    let _ = input_push(mut inp, .PointerUp, 5u32, 0u32, 250.0, 110.0)
+    let _ = pump(mut inp, mut dev, mut ui, false)
+    assert !inp.drag_active
+}
+
+test "keyboard edges set frame flags and touch halves steer" {
+    let inp = input_new()
+    let dev = device_new()
+    let ui = rw_ui.ui_new()
+    let _ = input_push(mut inp, .KeyDown, 86u32, 0u32, 0.0, 0.0)
+    let _ = input_push(mut inp, .KeyDown, 1001u32, 0u32, 0.0, 0.0)
+    let f = pump(mut inp, mut dev, mut ui, false)
+    assert f.key_watch && f.move_dir == -1.0 && f.steer_active && f.any_key
+    let f2 = pump(mut inp, mut dev, mut ui, false)
+    assert !f2.key_watch && f2.move_dir == -1.0
+    let dev_t = device_new()
+    device_set_view(mut dev_t, 0.0, 0.0, 960.0, 600.0, true)
+    let ui_t = rw_ui.ui_new()
+    let _ = input_push(mut inp, .FocusLost, 0u32, 0u32, 0.0, 0.0)
+    let _ = input_push(mut inp, .PointerDown, 9u32, 0u32, 200.0, 400.0)
+    let f3 = pump(mut inp, mut dev_t, mut ui_t, false)
+    assert f3.tap_valid && inp.joy_active && !f3.jump_pressed
+    let _ = input_push(mut inp, .PointerMove, 9u32, 0u32, 160.0, 400.0)
+    let f4 = pump(mut inp, mut dev_t, mut ui_t, false)
+    assert f4.move_dir == -1.0
+    let _ = input_push(mut inp, .PointerDown, 10u32, 0u32, 700.0, 400.0)
+    let f5 = pump(mut inp, mut dev_t, mut ui_t, false)
+    assert f5.jump_pressed && f5.jump_held
+}

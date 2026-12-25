@@ -1,0 +1,257 @@
+// owns: Mochi's body physics: movement, double jump, coyote time, jump buffer, run ramp, collision against nearby platforms
+// reads: keyboard/AI command inputs, rw_world queries near the player
+// writes: Player value passed `mut`, returns PlayerOut flags (app maps them to cues/signals)
+// invariants: one movement owner (manual_dir xor ai.factor blend); collisions only look at platforms near the player
+namespace rw_player
+
+pub const HITBOX_SIZE: f32 = 42.5
+pub const HITBOX_HALF: f32 = 21.25
+pub const MAX_SPEED: f32 = 175.0
+pub const RUN_SPEED: f32 = 260.0
+pub const RUN_DELAY: f32 = 2.4
+pub const RUN_RAMP: f32 = 1.5
+pub const RUN_POWER_GATE: f32 = 0.25
+pub const GROUND_ACCEL: f32 = 1400.0
+pub const GROUND_FRICTION: f32 = 1600.0
+pub const AIR_ACCEL_MULT: f32 = 0.65
+pub const AIR_FRICTION_MULT: f32 = 0.30
+pub const JUMP_FORCE: f32 = -380.0
+pub const DOUBLE_JUMP_FORCE: f32 = -340.0
+pub const JUMP_CUT: f32 = -120.0
+pub const COYOTE_TIME: f32 = 0.12
+pub const JUMP_BUFFER: f32 = 0.14
+pub const GRAVITY: f32 = 950.0
+pub const FALL_GRAVITY_MULT: f32 = 1.4
+pub const TERMINAL_VELOCITY: f32 = 900.0
+
+@derive(Copy)
+pub struct AiInput {
+    factor: f32
+    dir: f32
+    jump_pressed: bool
+    jump_held: bool
+    custom_jump: f32
+    has_custom: bool
+}
+
+pub fn ai_none() -> AiInput {
+    AiInput { factor: 0.0, dir: 0.0, jump_pressed: false, jump_held: false, custom_jump: 0.0, has_custom: false }
+}
+
+@derive(Copy)
+pub struct Player {
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    on_ground: bool
+    effective_dir: f32
+    run_timer: f32
+    run_power: f32
+    running: bool
+    facing: f32
+    look_x: f32
+    look_y: f32
+    coyote: f32
+    jump_buffer: f32
+    can_double: bool
+    just_jumped: bool
+    just_double: bool
+    just_landed: bool
+    land_impact: f32
+}
+
+@derive(Copy)
+pub struct PlayerOut {
+    jumped: bool
+    double_jumped: bool
+    landed: bool
+    land_impact: f32
+    consumed_ai: bool
+}
+
+pub fn player_new(x: f32, y: f32) -> Player {
+    Player {
+        x
+        y
+        vx: 0.0
+        vy: 0.0
+        on_ground: false
+        effective_dir: 0.0
+        run_timer: 0.0
+        run_power: 0.0
+        running: false
+        facing: 1.0
+        look_x: 0.85
+        look_y: 0.0
+        coyote: 0.0
+        jump_buffer: 0.0
+        can_double: false
+        just_jumped: false
+        just_double: false
+        just_landed: false
+        land_impact: 0.0
+    }
+}
+
+priv fn resolve_horizontal(mut p: Player, world: rw_world.World) {
+    let range = rw_world.visible_range(world, p.x - 90.0, p.x + 90.0)
+    let mut_i = range.0
+    while mut_i < range.1 {
+        let plat = world.plats[mut_i]
+        let left = p.x - HITBOX_HALF
+        let top = p.y - HITBOX_HALF
+        let right = left + HITBOX_SIZE
+        let bottom = top + HITBOX_SIZE
+        let pr = plat.x + plat.w
+        let pb = plat.y + rw_world.PLATFORM_DEPTH
+        if left < pr && right > plat.x && top < pb && bottom > plat.y {
+            let ix = rw_core.minf(right, pr) - rw_core.maxf(left, plat.x)
+            let iy = rw_core.minf(bottom, pb) - rw_core.maxf(top, plat.y)
+            if ix > 0.0 && iy > 0.0 && iy >= ix {
+                if p.x < plat.x + plat.w * 0.5 {
+                    p.x -= ix
+                    p.vx = 0.0
+                } else {
+                    p.x += ix
+                    p.vx = 0.0
+                }
+            }
+        }
+        mut_i += 1u64
+    }
+}
+
+priv fn resolve_vertical(mut p: Player, world: rw_world.World, mut out: PlayerOut) {
+    let range = rw_world.visible_range(world, p.x - 90.0, p.x + 90.0)
+    let mut_i = range.0
+    while mut_i < range.1 {
+        let plat = world.plats[mut_i]
+        let left = p.x - HITBOX_HALF
+        let top = p.y - HITBOX_HALF
+        let right = left + HITBOX_SIZE
+        let bottom = top + HITBOX_SIZE
+        let pr = plat.x + plat.w
+        let pb = plat.y + rw_world.PLATFORM_DEPTH
+        if left < pr && right > plat.x && top < pb && bottom > plat.y {
+            let ix = rw_core.minf(right, pr) - rw_core.maxf(left, plat.x)
+            let iy = rw_core.minf(bottom, pb) - rw_core.maxf(top, plat.y)
+            if ix > 0.0 && iy > 0.0 {
+                if p.y < plat.y + rw_world.PLATFORM_DEPTH * 0.5 {
+                    if p.vy > 200.0 && !p.on_ground {
+                        out.landed = true
+                        out.land_impact = p.vy
+                    }
+                    p.y -= iy
+                    p.vy = 0.0
+                    p.on_ground = true
+                } else {
+                    p.y += iy
+                    p.vy = 0.0
+                }
+            }
+        }
+        mut_i += 1u64
+    }
+}
+
+pub fn update(
+    mut p: Player,
+    dt: f32,
+    manual_dir: f32,
+    manual_jump_pressed: bool,
+    manual_jump_held: bool,
+    world: rw_world.World,
+    ai: AiInput,
+) -> PlayerOut {
+    let out = PlayerOut { jumped: false, double_jumped: false, landed: false, land_impact: 0.0, consumed_ai: false }
+    p.just_jumped = false
+    p.just_double = false
+    p.just_landed = false
+    let target: f32 = manual_dir * (1.0 - ai.factor) + ai.dir * ai.factor
+    let move_dir: f32 = if target > 0.05 { 1.0 } else if target < -0.05 { -1.0 } else { 0.0 }
+    let facing_dir: f32 = if p.effective_dir > 0.05 { 1.0 } else if p.effective_dir < -0.05 { -1.0 } else { 0.0 }
+    let moving = rw_core.absf(p.vx) > 20.0 && p.vx * move_dir > 0.0
+    if move_dir == 0.0 || !moving {
+        p.run_timer = 0.0
+        p.run_power = 0.0
+        p.running = false
+    } else if move_dir != facing_dir && p.run_timer > 0.0 {
+        p.run_timer = 0.0
+        p.run_power = 0.0
+        p.running = false
+    }
+    if move_dir != 0.0 && p.on_ground && moving {
+        p.run_timer = rw_core.minf(RUN_DELAY, p.run_timer + dt)
+        if p.run_timer >= RUN_DELAY {
+            p.run_power = rw_core.minf(1.0, p.run_power + dt / RUN_RAMP)
+        }
+        p.running = p.run_power > RUN_POWER_GATE
+    }
+    p.effective_dir += (target - p.effective_dir) * dt * 8.0
+    if rw_core.absf(p.effective_dir) < 0.02 && target == 0.0 {
+        p.effective_dir = 0.0
+    }
+    if p.on_ground {
+        p.coyote = COYOTE_TIME
+        p.can_double = true
+    } else {
+        p.coyote = rw_core.maxf(0.0, p.coyote - dt)
+    }
+    p.jump_buffer = rw_core.maxf(0.0, p.jump_buffer - dt)
+    let ai_press = ai.factor > 0.0 && ai.jump_pressed
+    let consumed_ai = ai_press
+    if manual_jump_pressed || ai_press {
+        p.jump_buffer = JUMP_BUFFER
+    }
+    let can_ground = p.on_ground || p.coyote > 0.0
+    let can_double = !can_ground && p.can_double
+    if p.jump_buffer > 0.0 {
+        if can_ground {
+            p.vy = if ai.factor > 0.0 && ai.has_custom { ai.custom_jump } else { JUMP_FORCE }
+            p.jump_buffer = 0.0
+            p.coyote = 0.0
+            p.on_ground = false
+            p.just_jumped = true
+            out.jumped = true
+        } else if can_double {
+            p.vy = DOUBLE_JUMP_FORCE
+            p.jump_buffer = 0.0
+            p.can_double = false
+            p.just_jumped = true
+            p.just_double = true
+            out.jumped = true
+            out.double_jumped = true
+        }
+    }
+    let jump_held = manual_jump_held || (ai.factor > 0.0 && ai.jump_held)
+    if !jump_held && p.vy < JUMP_CUT {
+        p.vy = JUMP_CUT
+    }
+    let was_on_ground = p.on_ground
+    if rw_core.absf(p.effective_dir) > 0.01 {
+        let power = p.run_power
+        let ground_accel = GROUND_ACCEL * (1.0 + 0.36 * power)
+        let accel = if was_on_ground { ground_accel } else { ground_accel * AIR_ACCEL_MULT }
+        p.vx += p.effective_dir * accel * dt
+        let top_speed = MAX_SPEED + (RUN_SPEED - MAX_SPEED) * power
+        let dyn_max = top_speed * rw_core.absf(p.effective_dir)
+        p.vx = rw_core.clampf(p.vx, -dyn_max, dyn_max)
+    } else {
+        let friction = if was_on_ground { GROUND_FRICTION } else { GROUND_FRICTION * AIR_FRICTION_MULT }
+        let sign: f32 = if p.vx > 0.0 { 1.0 } else if p.vx < 0.0 { -1.0 } else { 0.0 }
+        p.vx -= sign * friction * dt
+        if sign != 0.0 && p.vx * sign < 0.0 {
+            p.vx = 0.0
+        }
+    }
+    p.x += p.vx * dt
+    resolve_horizontal(mut p, world)
+    let grav = if p.vy >= 0.0 { GRAVITY * FALL_GRAVITY_MULT } else { GRAVITY }
+    p.vy = std.f32.min(p.vy + grav * dt, TERMINAL_VELOCITY)
+    p.on_ground = false
+    p.y += p.vy * dt
+    resolve_vertical(mut p, world, mut out)
+    out.consumed_ai = consumed_ai
+    out
+}

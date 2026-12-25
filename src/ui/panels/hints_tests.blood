@@ -1,0 +1,18 @@
+// owns: checks that the hints panel registers its plate and stays within the tray
+// reads: rw_ui (hints panel)
+// writes: nothing
+// invariants: one plate region; no focusable rows
+namespace rw_ui
+
+test "hints panel registers a plate and rows fit" {
+    let c = rw_render.cmd_new(4096u64)
+    let r = regions_empty()
+    let t = theme_for(rw_content.palette_at(0.5))
+    let tray = tray_rect(rw_core.rect(0.0, 0.0, 960.0, 600.0))
+    draw_hints(mut c, mut r, tray, t, 1.0)
+    assert r.n == 1u64 && !r.list[0u64].focusable
+    for i in 0..7u64 {
+        assert HINT_ROWS[i].len() > 0u64
+    }
+    assert tray.h >= 170.0
+}

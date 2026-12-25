@@ -1,0 +1,22 @@
+// owns: pure checks for the camera follow and stage/world mapping
+// reads: rw_player (camera, player)
+// writes: nothing
+// invariants: round-trip stage <-> world is exact; reduced motion removes sway
+namespace rw_player
+
+test "camera follows ground line and maps world to stage" {
+    let c = camera_new(80.0, 300.0)
+    let p = player_new(400.0, 430.0)
+    p.vx = 120.0
+    for _ in 0..120u64 {
+        camera_update(mut c, 1.0 / 60.0, p, 450.0, false, 1.0, false)
+    }
+    assert rw_core.absf(c.y - 300.0) < 2.0
+    assert c.x > 80.0
+    let wx = cam_to_stage_x(c, 123.0)
+    assert rw_core.absf(stage_to_world_x(c, wx) - 123.0) < 0.01
+    let wy = cam_to_stage_y(c, 456.0)
+    assert rw_core.absf(stage_to_world_y(c, wy) - 456.0) < 0.01
+    camera_update(mut c, 1.0 / 60.0, p, 450.0, false, 1.0, true)
+    assert c.x == c.smooth_x && c.y == c.smooth_y
+}

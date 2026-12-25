@@ -1,0 +1,44 @@
+// owns: checks for the packed draw command stream: op codes, fixed payload sizes and header layout
+// reads: rw_render (cmd), rw_core
+// writes: nothing
+// invariants: every fixed-size emitter writes exactly op_fixed_payload(op) payload bytes
+namespace rw_render
+
+priv fn first_payload_len(bytes: [u8]) -> u64 {
+    bytes[2u64].to_u64() | (bytes[3u64].to_u64() << 8u64)
+}
+
+test "op codes are unique, ordered and all named" {
+    assert ALL_OPS.len() == OP_COUNT
+    for i in 0..OP_COUNT {
+        assert op_code(ALL_OPS[i]) == i.to_u8()
+        assert op_name(ALL_OPS[i]).len() > 0u64
+    }
+}
+
+test "fixed emitters write their declared payload length" {
+    let c = cmd_new(4096u64)
+    let col = rw_core.rgb(1.0, 0.5, 0.25)
+    grad_rect(mut c, 0.0, 0.0, 10.0, 20.0, col, col)
+    assert first_payload_len(cmd_bytes(c)) == 24u64
+    cmd_clear(mut c)
+    rect(mut c, 0.0, 0.0, 1.0, 1.0, col)
+    assert first_payload_len(cmd_bytes(c)) == 20u64
+    cmd_clear(mut c)
+    tri(mut c, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, col)
+    assert first_payload_len(cmd_bytes(c)) == 28u64
+    cmd_clear(mut c)
+    round_stroke(mut c, 0.0, 0.0, 5.0, 5.0, 2.0, 1.5, col)
+    assert first_payload_len(cmd_bytes(c)) == 28u64
+    cmd_clear(mut c)
+    arc(mut c, 0.0, 0.0, 5.0, 0.0, 1.0, 1.0, col)
+    assert first_payload_len(cmd_bytes(c)) == 28u64
+    cmd_clear(mut c)
+    text(mut c, 10.0, 20.0, 14.0, 2u8, col, "hi", 1u8)
+    assert first_payload_len(cmd_bytes(c)) == 19u64
+    assert cmd_count(c) == 1u64
+    assert cmd_bytes(c)[1u64] == 1u8
+    let c2 = cmd_new(8u64)
+    rect(mut c2, 0.0, 0.0, 1.0, 1.0, col)
+    assert cmd_full(c2) && cmd_count(c2) == 0u64
+}

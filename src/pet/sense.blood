@@ -1,0 +1,90 @@
+// owns: PetSense (what Mochi knows about the world this frame) and watch Intents (Roam/Stay/Nap)
+// reads: world facts passed in by the app layer
+// writes: nothing (PetSense is a Copy value built with with_* steps)
+// invariants: PetSense carries coordinates, never indices into transient vectors
+namespace rw_pet
+
+@derive(Copy, Eq)
+pub enum Intent { Roam, Stay, Nap }
+
+pub fn intent_next(i: Intent) -> Intent {
+    match i {
+        .Roam => .Stay
+        .Stay => .Nap
+        .Nap => .Roam
+    }
+}
+
+@derive(Copy)
+pub struct PetSense {
+    is_night: bool
+    is_wet: bool
+    idle_time: f32
+    has_nest: bool
+    nest_x: f32
+    nest_y: f32
+    has_explore: bool
+    explore_x: f32
+    explore_y: f32
+    has_rest: bool
+    rest_x: f32
+    rest_y: f32
+    prefer_stay: bool
+    prefer_rest: bool
+    has_friend: bool
+    friend_x: f32
+    friend_y: f32
+}
+
+pub fn sense_new(is_night: bool, idle_time: f32) -> PetSense {
+    PetSense {
+        is_night
+        is_wet: false
+        idle_time
+        has_nest: false
+        nest_x: 0.0
+        nest_y: 0.0
+        has_explore: false
+        explore_x: 0.0
+        explore_y: 0.0
+        has_rest: false
+        rest_x: 0.0
+        rest_y: 0.0
+        prefer_stay: false
+        prefer_rest: false
+        has_friend: false
+        friend_x: 0.0
+        friend_y: 0.0
+    }
+}
+
+pub fn sense_with_spots(s: PetSense, nest: rw_content.Spot, explore: rw_content.Spot, rest: rw_content.Spot) -> PetSense {
+    PetSense {
+        has_nest: nest.valid
+        nest_x: nest.x
+        nest_y: nest.y
+        has_explore: explore.valid
+        explore_x: explore.x
+        explore_y: explore.y
+        has_rest: rest.valid
+        rest_x: rest.x
+        rest_y: rest.y
+        ..s
+    }
+}
+
+pub fn sense_with_intent(s: PetSense, intent: Intent) -> PetSense {
+    PetSense {
+        prefer_stay: intent == .Stay
+        prefer_rest: intent == .Nap
+        ..s
+    }
+}
+
+pub fn sense_with_weather(s: PetSense, wet: bool) -> PetSense {
+    PetSense { is_wet: wet, ..s }
+}
+
+pub fn sense_with_friend(s: PetSense, has: bool, x: f32, y: f32) -> PetSense {
+    PetSense { has_friend: has, friend_x: x, friend_y: y, ..s }
+}

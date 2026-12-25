@@ -1,0 +1,188 @@
+// owns: typed Signal queue and process_signals: the single place interactions change needs, mood, state and voice cues
+// reads: Pet, Player, rw_content cues
+// writes: Pet needs (through need_add), timers, state via transitions; returns cuddled flag
+// invariants: signals are applied once in queue order; pause reactions only when not user-driven
+namespace rw_pet
+
+@derive(Copy, Eq)
+pub enum Signal {
+    EatMoth, EatBerry, EatTreat, EatForage, Cuddle, CreatureMet, Fall, Respawn,
+    DiscoverSpot, NestSleep, WakeUp, Call, Offer, Rustle, WishKept,
+}
+
+pub const SIGNAL_CAP: u64 = 8u64
+
+@derive(Copy)
+pub struct SignalQueue {
+    items: [Signal; 8]
+    n: u64
+}
+
+pub fn signal_queue_empty() -> SignalQueue {
+    SignalQueue {
+        items: [.EatMoth, .EatMoth, .EatMoth, .EatMoth, .EatMoth, .EatMoth, .EatMoth, .EatMoth]
+        n: 0u64
+    }
+}
+
+pub fn signal(mut pet: Pet, sig: Signal) {
+    if pet.signals.n < SIGNAL_CAP {
+        pet.signals.items[pet.signals.n] = sig
+        pet.signals.n += 1u64
+    }
+}
+
+priv fn causes_pause(sig: Signal) -> bool {
+    match sig {
+        .CreatureMet | .DiscoverSpot | .EatTreat | .EatBerry | .EatForage | .WishKept => true
+        .EatMoth | .Cuddle | .Fall | .Respawn | .NestSleep | .WakeUp | .Call | .Offer | .Rustle => false
+    }
+}
+
+priv fn sig_gain(mut pet: Pet, need: Need, amount: f32, cue: rw_content.SfxId, mut cues: rw_content.CueList) {
+    need_add(mut pet, need, amount)
+    rw_content.cue_push(mut cues, cue)
+}
+
+priv fn sig_eat_treat(mut pet: Pet, mut cues: rw_content.CueList) {
+    sig_gain(mut pet, .Hunger, 0.34, .EatBerry, mut cues)
+    start_smile(mut pet, 1.8)
+}
+
+priv fn sig_eat_forage(mut pet: Pet, mut cues: rw_content.CueList) {
+    sig_gain(mut pet, .Hunger, 0.22, .EatBerry, mut cues)
+    start_smile(mut pet, 1.2)
+}
+
+priv fn sig_cuddle(mut pet: Pet, mut cues: rw_content.CueList) {
+    need_add(mut pet, .Affection, 0.08)
+    need_add(mut pet, .Stress, -0.12)
+    set_bad_mood(mut pet, false, 0.0)
+    start_smile(mut pet, 2.2)
+    rw_content.cue_push(mut cues, .Cuddle)
+}
+
+priv fn sig_creature_met(mut pet: Pet, mut cues: rw_content.CueList) {
+    need_add(mut pet, .Affection, 0.035)
+    need_add(mut pet, .Stress, -0.05)
+    gaze_notice(mut pet)
+    start_smile(mut pet, 1.6)
+    rw_content.cue_push(mut cues, .PetTrill)
+}
+
+priv fn sig_fall(mut pet: Pet, mut cues: rw_content.CueList) {
+    transition_shocked(mut pet)
+    pet.is_shocked = true
+    pet.shocked_timer = 1.5
+    rw_content.cue_push(mut cues, .PetMrrp)
+}
+
+priv fn sig_respawn(mut pet: Pet, mut cues: rw_content.CueList) {
+    pet.is_shocked = false
+    pet.shocked_timer = 0.0
+    set_bad_mood(mut pet, true, 6.0)
+    transition_idle(mut pet)
+    rw_content.cue_push(mut cues, .PetPurr)
+}
+
+priv fn sig_discover(mut pet: Pet, mut cues: rw_content.CueList) {
+    need_add(mut pet, .Boredom, -0.9)
+    need_add(mut pet, .Affection, 0.03)
+    gaze_notice(mut pet)
+    start_smile(mut pet, 1.1)
+    rw_content.cue_push(mut cues, .PetTrill)
+}
+
+priv fn sig_nest_sleep(mut pet: Pet, mut cues: rw_content.CueList) {
+    need_add(mut pet, .Affection, 0.04)
+    need_add(mut pet, .Stress, -0.1)
+    start_smile(mut pet, 2.4)
+    rw_content.cue_push(mut cues, .PetPurr)
+    rw_content.cue_push(mut cues, .Cosy)
+}
+
+priv fn sig_wake(mut pet: Pet, mut cues: rw_content.CueList) {
+    need_add(mut pet, .Affection, 0.02)
+    start_smile(mut pet, 2.0)
+    if pet.state == .Sleep { transition_idle(mut pet) }
+    rw_content.cue_push(mut cues, .PetMrrp)
+}
+
+priv fn sig_call(mut pet: Pet, mut cues: rw_content.CueList) {
+    need_add(mut pet, .Affection, 0.01)
+    pet.call_timer = roll_wait(mut pet, 4.0, 6.0)
+    if pet.state != .Shocked && pet.state != .JumpAcross && pet.state != .Pounce && pet.state != .Sleep {
+        transition_idle(mut pet)
+        pet.decision_counter = pet.call_timer
+    }
+    start_smile(mut pet, 1.2)
+    rw_content.cue_push(mut cues, .PetMrrp)
+}
+
+priv fn sig_offer(mut pet: Pet, mut cues: rw_content.CueList) {
+    pet.play_cool = 0.0
+    pet.visit_cool = 0.0
+    if pet.state == .Idle && pet.call_timer <= 0.0 { pet.decision_counter = 0.6 }
+    gaze_notice(mut pet)
+    start_smile(mut pet, 1.4)
+    rw_content.cue_push(mut cues, .PetTrill)
+}
+
+priv fn sig_rustle(mut pet: Pet, mut cues: rw_content.CueList) {
+    need_add(mut pet, .Boredom, -0.4)
+    need_add(mut pet, .Affection, 0.012)
+    pet.play_cool = 0.0
+    gaze_notice(mut pet)
+    start_smile(mut pet, 0.9)
+    rw_content.cue_push(mut cues, .PetTrill)
+}
+
+priv fn sig_wish_kept(mut pet: Pet, mut cues: rw_content.CueList) {
+    need_add(mut pet, .Affection, 0.07)
+    need_add(mut pet, .Boredom, -0.5)
+    need_add(mut pet, .Stress, -0.08)
+    set_bad_mood(mut pet, false, 0.0)
+    gaze_notice(mut pet)
+    start_smile(mut pet, 2.6)
+    rw_content.cue_push(mut cues, .PetTrill)
+}
+
+priv fn apply_signal(mut pet: Pet, sig: Signal, mut cues: rw_content.CueList) -> bool {
+    match sig {
+        .EatMoth => sig_gain(mut pet, .Hunger, 0.15, .EatMoth, mut cues)
+        .EatBerry => sig_gain(mut pet, .Hunger, 0.25, .EatBerry, mut cues)
+        .EatTreat => sig_eat_treat(mut pet, mut cues)
+        .EatForage => sig_eat_forage(mut pet, mut cues)
+        .Cuddle => { sig_cuddle(mut pet, mut cues); return true }
+        .CreatureMet => sig_creature_met(mut pet, mut cues)
+        .Fall => sig_fall(mut pet, mut cues)
+        .Respawn => sig_respawn(mut pet, mut cues)
+        .DiscoverSpot => sig_discover(mut pet, mut cues)
+        .NestSleep => sig_nest_sleep(mut pet, mut cues)
+        .WakeUp => sig_wake(mut pet, mut cues)
+        .Call => sig_call(mut pet, mut cues)
+        .Offer => sig_offer(mut pet, mut cues)
+        .Rustle => sig_rustle(mut pet, mut cues)
+        .WishKept => sig_wish_kept(mut pet, mut cues)
+    }
+    false
+}
+
+// Applies every queued signal once; returns true when a cuddle should burst hearts.
+pub fn process_signals(mut pet: Pet, p: rw_player.Player, mut cues: rw_content.CueList) -> bool {
+    let mut_n = pet.signals.n
+    if mut_n == 0u64 { return false }
+    let mut_cuddled = false
+    let mut_i: u64 = 0u64
+    while mut_i < mut_n {
+        let sig = pet.signals.items[mut_i]
+        if causes_pause(sig) && !lead_user_owns(pet) && p.on_ground && (pet.state == .Idle || pet.state == .Wander || pet.state == .Explore || pet.state == .SeekFood) {
+            pause_here(mut pet)
+            pet.visit_cool = roll_wait(mut pet, 4.6, 7.6)
+        }
+        if apply_signal(mut pet, sig, mut cues) { mut_cuddled = true }
+        mut_i += 1u64
+    }
+    pet.signals.n = 0u64
+    mut_cuddled
+}

@@ -1,0 +1,152 @@
+// owns: world geometry queries over the flattened sorted platform list (ground, support, next in direction, visible range)
+// reads: rw_world.World (plats, grid)
+// writes: nothing (pure reads)
+// invariants: queries are O(log-ish) via grid_start; no full-list scan except visible_range bounds
+namespace rw_world
+
+pub const PLATFORM_DEPTH: f32 = 2000.0
+
+@derive(Copy)
+pub struct Surface {
+    valid: bool
+    x: f32
+    y: f32
+    w: f32
+}
+
+pub fn surface_none() -> Surface {
+    Surface { valid: false, x: 0.0, y: 0.0, w: 0.0 }
+}
+
+priv fn ground_at(w: World, x: f32, y: f32) -> bool {
+    let n = w.plats.len()
+    let mut_i = rw_core.grid_start(w.grid, x)
+    while mut_i < n {
+        let p = w.plats[mut_i]
+        if p.x > x { break }
+        if x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + PLATFORM_DEPTH {
+            return true
+        }
+        mut_i += 1u64
+    }
+    false
+}
+
+// Highest surface at x (smallest y) - used for item placement under a tap.
+pub fn top_surface_at(w: World, x: f32) -> Surface {
+    let best = surface_none()
+    let mut_top: f32 = 1000000000.0
+    let n = w.plats.len()
+    let mut_i = rw_core.grid_start(w.grid, x)
+    while mut_i < n {
+        let p = w.plats[mut_i]
+        if p.x > x { break }
+        if x >= p.x && x <= p.x + p.w && p.y < mut_top {
+            mut_top = p.y
+            best = Surface { valid: true, x: p.x, y: p.y, w: p.w }
+        }
+        mut_i += 1u64
+    }
+    best
+}
+
+// Floor beneath (x, y): the closest platform top within [y - 40, y + max_drop].
+pub fn support_below(w: World, x: f32, y: f32, max_drop: f32) -> Surface {
+    let best = surface_none()
+    let mut_min = max_drop
+    let n = w.plats.len()
+    let mut_i = rw_core.grid_start(w.grid, x)
+    while mut_i < n {
+        let p = w.plats[mut_i]
+        if p.x > x { break }
+        if x >= p.x && x <= p.x + p.w {
+            let raw = p.y - y
+            let drop = if raw < 0.0 { 0.0 } else { raw }
+            if raw >= -40.0 && drop <= mut_min {
+                mut_min = drop
+                best = Surface { valid: true, x: p.x, y: p.y, w: p.w }
+            }
+        }
+        mut_i += 1u64
+    }
+    best
+}
+
+// Nearest platform lip in `dir` within max_distance and vertical +-max_dy (near-lip distance).
+pub fn next_in_dir(w: World, from_x: f32, from_y: f32, dir: f32, max_distance: f32, max_dy: f32) -> Surface {
+    let best = surface_none()
+    let mut_min = max_distance
+    let n = w.plats.len()
+    if dir > 0.0 {
+        let mut_i = rw_core.grid_start(w.grid, from_x)
+        while mut_i < n {
+            let p = w.plats[mut_i]
+            if p.x > from_x + max_distance { break }
+            let dx = p.x - from_x
+            if dx > 0.0 && dx < mut_min {
+                let dy = p.y - from_y
+                if rw_core.absf(dy) < max_dy {
+                    mut_min = dx
+                    best = Surface { valid: true, x: p.x, y: p.y, w: p.w }
+                }
+            }
+            mut_i += 1u64
+        }
+    } else {
+        let look = from_x - max_distance - 2600.0
+        let mut_j = rw_core.grid_start(w.grid, look)
+        while mut_j < n {
+            let p = w.plats[mut_j]
+            if p.x >= from_x { break }
+            let lip = p.x + p.w
+            let dx = lip - from_x
+            if dx < 0.0 && -dx < mut_min {
+                let dy = p.y - from_y
+                if rw_core.absf(dy) < max_dy {
+                    mut_min = -dx
+                    best = Surface { valid: true, x: p.x, y: p.y, w: p.w }
+                }
+            }
+            mut_j += 1u64
+        }
+    }
+    best
+}
+
+pub fn platform_behind(w: World, x: f32) -> Surface {
+    let n = w.plats.len()
+    if n == 0u64 { return surface_none() }
+    let start = rw_core.grid_start(w.grid, x)
+    let best = surface_none()
+    let mut_best_x: f32 = -1000000000.0
+    let mut_i = start
+    while mut_i < n {
+        let p = w.plats[mut_i]
+        if p.x > x { break }
+        if p.x > mut_best_x {
+            mut_best_x = p.x
+            best = Surface { valid: true, x: p.x, y: p.y, w: p.w }
+        }
+        mut_i += 1u64
+    }
+    if best.valid { return best }
+    if start > 0u64 {
+        let p = w.plats[start - 1u64]
+        return Surface { valid: true, x: p.x, y: p.y, w: p.w }
+    }
+    surface_none()
+}
+
+// Index range [start, end) of platforms overlapping [x0, x1] (sorted list).
+pub fn visible_range(w: World, x0: f32, x1: f32) -> (u64, u64) {
+    let n = w.plats.len()
+    if n == 0u64 { return (0u64, 0u64) }
+    let start = rw_core.grid_start(w.grid, x0)
+    let mut_end = start
+    while mut_end < n {
+        let p = w.plats[mut_end]
+        if p.x > x1 { break }
+        mut_end += 1u64
+    }
+    (start, mut_end)
+}

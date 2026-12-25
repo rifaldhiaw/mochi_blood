@@ -1,0 +1,63 @@
+// owns: pure checks for the day wish draw, matching, keeping and night lapse
+// reads: rw_content (wishes, spots, items, biomes)
+// writes: nothing
+// invariants: day one is a greeting; same seed/day/biome draws the same wish
+namespace rw_content
+
+test "day one wish is a greeting and later days are deterministic" {
+    let places: [SpotKind; 7] = [.Den, .Warm, .Shelter, .View, .Toy, .Snack, .Hangout]
+    let w = wish_new()
+    let opened = begin_day(mut w, 42u64, .City, places, 3u64)
+    assert opened && wish_active(w) && wish_kind(w) == WishKind.Friend
+    assert wish_day_count(w) == 1u64
+    assert !begin_day(mut w, 42u64, .City, places, 3u64)
+    let a = wish_new()
+    let b = wish_new()
+    let _ = begin_day(mut a, 42u64, .City, places, 3u64)
+    let _ = begin_day(mut b, 42u64, .City, places, 3u64)
+    let _ = lapse_night(mut a)
+    let _ = lapse_night(mut b)
+    assert !wish_day_open(a)
+    let _ = begin_day(mut a, 42u64, .Meadow, places, 2u64)
+    let _ = begin_day(mut b, 42u64, .Meadow, places, 2u64)
+    assert wish_day_count(a) == 2u64 && wish_day_count(b) == 2u64
+    assert wish_kind(a) == wish_kind(b)
+    assert wish_target_spot(a) == wish_target_spot(b) && wish_target_item(a) == wish_target_item(b)
+}
+
+test "keeping a wish adds a keepsake and the night closes an open day" {
+    let w = wish_new()
+    w.active = true
+    w.kind = .Friend
+    w.day_open = true
+    assert keep_wish_state(mut w)
+    assert !wish_active(w) && wish_kept_count(w) == 1u32 && wish_kept_flash(w) > 0.0
+    assert !keep_wish_state(mut w) && wish_kept_count(w) == 1u32
+    tick_wish(mut w, 5.0)
+    assert wish_kept_flash(w) == 0.0
+    w.active = true
+    w.kind = .Snack
+    w.day_open = true
+    assert lapse_night(mut w)
+    assert !wish_active(w) && !wish_day_open(w) && wish_lapse_flash(w) > 0.0
+    assert !lapse_night(mut w)
+    let r = wish_restore(3u32, 7u64)
+    assert wish_kept_count(r) == 3u32 && wish_day_count(r) == 7u64
+}
+
+test "wish matchers answer only for their own kind" {
+    let w = wish_new()
+    w.active = true
+    w.kind = .Friend
+    assert match_creature(w) && !match_forage(w) && !match_place(w, .Lantern)
+    assert !match_spot(w, .Den) && wish_seekable(w)
+    w.kind = .Gift
+    w.target_item = .Fire
+    assert match_place(w, .Fire) && !match_place(w, .Lantern)
+    assert !wish_seekable(w)
+    w.kind = .Place
+    w.target_spot = .Warm
+    assert match_spot(w, .Warm) && !match_spot(w, .Den)
+    w.kind = .Snack
+    assert match_forage(w) && !match_creature(w)
+}

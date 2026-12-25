@@ -1,0 +1,150 @@
+// owns: Profile JSON schema (versioned, @derive std.Json), in-memory Progress (collect + tips + home tier), profile apply/serialize adapters
+// reads: rw_save.Collect, rw_world.Book, rw_content.Wish/TipId/biomes, rw_audio.AudioState
+// writes: Progress/Book/Wish/AudioState passed `mut`
+// invariants: version 1 is current; decode rejects unknown newer versions; profile round-trips exactly
+namespace rw_save
+
+pub const PROFILE_VERSION: u32 = 1u32
+
+@derive(Copy)
+pub struct Progress {
+    collect: Collect
+    seen_tips: [bool; 6]
+    home_tier: u32
+}
+
+pub fn progress_new() -> Progress {
+    Progress { collect: collect_new(), seen_tips: [false, false, false, false, false, false], home_tier: 0u32 }
+}
+
+pub fn tip_seen(p: Progress, id: rw_content.TipId) -> bool {
+    p.seen_tips[rw_content.tip_index(id)]
+}
+
+pub fn tip_mark(mut p: Progress, id: rw_content.TipId) {
+    p.seen_tips[rw_content.tip_index(id)] = true
+}
+
+@derive(std.Json, Show)
+pub struct Profile {
+    version: u32 = 1u32
+    seed: u64 = 0u64
+    places: u32 = 0u32
+    creatures: u32 = 0u32
+    snacks: u32 = 0u32
+    toys: u32 = 0u32
+    has_nest: bool = false
+    nest_plat_x: f32 = 0.0
+    nest_plat_y: f32 = 0.0
+    nest_plat_w: f32 = 0.0
+    nest_biome: u32 = 0u32
+    kept: u32 = 0u32
+    wish_day: u64 = 0u64
+    home_tier: u32 = 0u32
+    tips: Vec<u32> = []
+    sound_master: bool = true
+    sound_ambience: bool = true
+    sound_sfx: bool = true
+    sound_music: bool = true
+    ambience_vol: f32 = 1.0
+    sfx_vol: f32 = 1.0
+    music_vol: f32 = 0.7
+    legacy: Vec<f32> = []
+}
+
+pub fn profile_default() -> Profile { Profile {} }
+
+pub fn profile_from(seed: u64, progress: Progress, book: rw_world.Book, wish: rw_content.Wish, audio: rw_audio.AudioState) -> Profile {
+    let c = progress.collect
+    let listen: [u32; 6] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let tips: Vec<u32> = Vec.with_capacity<u32>(6u64)
+    let ids: [rw_content.TipId; 6] = [.Move, .Wish, .Home, .Journal, .Goal, .Travel]
+    for i in 0..6u64 {
+        if progress.seen_tips[i] {
+            let _ = listen
+            tips.push(rw_content.tip_index(ids[i]).to_u32())
+        }
+    }
+    let nest = b_nest(book)
+    Profile {
+        version: PROFILE_VERSION
+        seed
+        places: c.places
+        creatures: c.creatures
+        snacks: c.snacks
+        toys: c.toys
+        has_nest: book.has_nest
+        nest_plat_x: nest.x
+        nest_plat_y: nest.y
+        nest_plat_w: nest.w
+        nest_biome: rw_content.biome_index(book.nest_biome).to_u32()
+        kept: rw_content.wish_kept_count(wish)
+        wish_day: rw_content.wish_day_count(wish)
+        home_tier: progress.home_tier
+        tips
+        sound_master: audio.master_on
+        sound_ambience: audio.ambience_on
+        sound_sfx: audio.sfx_on
+        sound_music: audio.music_on
+        ambience_vol: audio.ambience_vol
+        sfx_vol: audio.sfx_vol
+        music_vol: audio.music_vol
+        legacy: []
+    }
+}
+
+priv fn b_nest(book: rw_world.Book) -> rw_world.Surface {
+    if book.has_nest {
+        rw_world.Surface { valid: true, x: book.nest.plat_x, y: book.nest.plat_y, w: book.nest.plat_w }
+    } else {
+        rw_world.Surface { valid: false, x: 0.0, y: 0.0, w: 0.0 }
+    }
+}
+
+// Applies a decoded (already migrated) v1 profile to live subsystem state.
+pub fn profile_apply(p: Profile, mut progress: Progress, mut book: rw_world.Book, mut wish: rw_content.Wish, mut audio: rw_audio.AudioState) {
+    progress.collect = collect_from_masks(p.places, p.creatures, p.snacks, p.toys)
+    progress.home_tier = p.home_tier
+    for i in 0..6u64 {
+        progress.seen_tips[i] = false
+    }
+    for i in 0..p.tips.len() {
+        let idx = (p.tips[i] % 6u32).to_u64()
+        progress.seen_tips[idx] = true
+    }
+    book.records.clear()
+    book.has_nest = false
+    book.nest = rw_content.spot_none()
+    book.nest_biome = .City
+    book.discoveries = 0u32
+    if p.has_nest {
+        let b = rw_content.biome_from_index(p.nest_biome.to_u64())
+        let home = p.nest_plat_x <= rw_content.START_DEN_X && p.nest_plat_x + p.nest_plat_w >= rw_content.START_DEN_X && p.nest_plat_w >= 600.0
+        let sp = rw_content.spot_for_rect(p.nest_plat_x, p.nest_plat_y, p.nest_plat_w, b, home)
+        if sp.valid {
+            book.has_nest = true
+            book.nest = sp
+            book.nest_biome = b
+        }
+    }
+    wish = rw_content.wish_restore(p.kept, p.wish_day)
+    audio.master_on = p.sound_master
+    audio.ambience_on = p.sound_ambience
+    audio.sfx_on = p.sound_sfx
+    audio.music_on = p.sound_music
+    audio.ambience_vol = rw_core.clamp01(p.ambience_vol)
+    audio.sfx_vol = rw_core.clamp01(p.sfx_vol)
+    audio.music_vol = rw_core.clamp01(p.music_vol)
+}
+
+pub fn profile_encode(p: Profile) -> str {
+    std.json.encode(p)
+}
+
+// Decodes bytes into a migrated v1 Profile; .None on corrupt data or a newer version.
+pub fn profile_decode(data: [u8]) -> Option<Profile> {
+    let raw: Profile = std.json.decode_bytes<Profile>(data) catch { std.json.Bad { .. } => return .None }
+    if raw.version > PROFILE_VERSION { return .None }
+    let p = migrate_profile(move raw)
+    .Some(p)
+}

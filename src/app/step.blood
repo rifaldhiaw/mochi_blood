@@ -1,0 +1,203 @@
+// owns: the fixed-step game pipeline entry: accumulator, orchestrating input/timers/world/entities/pet/finish, player physics, biome travel/sync, respawn, events drain
+// reads: every subsystem in rw_app.Game
+// writes: rw_app.Game passed `mut` (orchestration only)
+// invariants: one-way pipeline order stays stable; events drain once per frame; subsystems never reach into each other
+namespace rw_app
+
+pub fn frame_step(mut g: Game, dt_in: f32) {
+    let dt = rw_core.clampf(dt_in, 0.0, 0.1)
+    g.acc += dt
+    let mut_steps: u64 = 0u64
+    while g.acc + 1e-5 >= FIXED_DT && mut_steps < 4u64 {
+        g.acc -= FIXED_DT
+        if g.acc < 0.0 { g.acc = 0.0 }
+        step_fixed(mut g, FIXED_DT)
+        mut_steps += 1u64
+    }
+    if mut_steps == 4u64 && g.acc > FIXED_DT { g.acc = 0.0 }
+}
+
+pub fn step_fixed(mut g: Game, dt: f32) {
+    events_clear(mut g.events)
+    let placing = g.ui.placing is .Some(_)
+    let inp = rw_host.pump(mut g.input, mut g.device, mut g.ui, placing)
+    if apply_input(mut g, inp) { return }
+    step_timers(mut g, dt, inp)
+    step_world(mut g, dt, inp)
+    sync_biome(mut g)
+    let biome = rw_content.biome_at_x(g.player.x)
+    step_wish(mut g, dt)
+    step_tips(mut g.progress, mut g.flow, g.wish, biome, g.spots.has_nest, rw_save.total_count(g.progress.collect))
+    step_entities(mut g, dt, biome)
+    let sense = build_sense(g, g.player.x, g.player.y, biome)
+    step_pet(mut g, dt, inp, sense, biome)
+    step_finish(mut g, dt)
+}
+
+pub fn cue_push(mut g: Game, id: rw_content.SfxId) {
+    events_push(mut g.events, .Cue(id))
+}
+
+pub fn drain_events(mut g: Game) {
+    let mut_i: u64 = 0u64
+    while mut_i < g.events.items.len() {
+        let e = g.events.items[mut_i]
+        match e {
+            .Cue(id) => rw_audio.push_cue(mut g.audio, id)
+            .CueAt(id, x) => rw_audio.push_at(mut g.audio, id, x, g.camera.x)
+            .PetSignal(sig) => rw_pet.signal(mut g.pet, sig)
+            .Toast(t) => flow_show_toast(mut g.flow, t)
+            .MemoryStart { x, y } => {
+                if !memory_active(g.flow) {
+                    flow_start_memory(mut g.flow, x, y)
+                    rw_pet.lead_take(mut g.pet)
+                    rw_player.fx_pet(mut g.fx)
+                    rw_player.fx_hop(mut g.fx)
+                }
+            }
+            .BiomeBanner(b) => flow_show_banner(mut g.flow, b)
+        }
+        mut_i += 1u64
+    }
+    events_clear(mut g.events)
+}
+
+pub fn set_watch(mut g: Game, on: bool) {
+    if g.flow.watch == on { return }
+    g.flow.watch = on
+    if on {
+        g.flow.watch_time = 0.0
+        g.flow.biome_drift = WATCH_DRIFT
+        rw_pet.lead_take(mut g.pet)
+        rw_ui.ui_close_panel(mut g.ui)
+        cue_push(mut g, .WatchOn)
+    } else {
+        cue_push(mut g, .WatchOff)
+    }
+}
+
+priv fn find_landing(world: rw_world.World, x: f32) -> rw_world.Surface {
+    let surf = rw_world.top_surface_at(world, x)
+    if surf.valid { return surf }
+    let best = rw_world.surface_none()
+    let mut_best_d: f32 = 1000000000.0
+    for p in world.plats {
+        let cx = p.x + p.w * 0.5
+        let d = rw_core.absf(cx - x)
+        if d < mut_best_d {
+            mut_best_d = d
+            best = rw_world.Surface { valid: true, x: p.x, y: p.y, w: p.w }
+        }
+    }
+    best
+}
+
+pub fn travel_biome(mut g: Game, target: rw_content.Biome) {
+    let center = rw_content.nearest_biome_center(g.player.x, target)
+    let _ = rw_world.world_update(mut g.world, center)
+    let surf = find_landing(g.world, center)
+    let px = if surf.valid { rw_core.clampf(center, surf.x + 40.0, surf.x + surf.w - 40.0) } else { center }
+    let gy = if surf.valid { surf.y } else { rw_world.GROUND_Y }
+    g.player = rw_player.player_new(px, gy - 70.0)
+    rw_player.camera_snap(mut g.camera, px, gy - rw_player.CAM_SKY_OFFSET)
+    rw_content.creatures_retune(mut g.creatures, g.seed)
+    rw_render.weather_retune(mut g.weather, target, LOGICAL_W, LOGICAL_H)
+    g.flow.biome = target
+    g.flow.biome_fade = 1.0
+    g.flow.weather_fade = 0.0
+    g.flow.biome_drift = WATCH_DRIFT
+    flow_show_banner(mut g.flow, target)
+    g.pet.visit_cool = 1.2
+}
+
+pub fn sync_biome(mut g: Game) {
+    let now = rw_content.biome_at_x(g.player.x)
+    if now != g.flow.biome {
+        g.flow.biome = now
+        rw_content.creatures_retune(mut g.creatures, g.seed)
+        rw_render.weather_retune(mut g.weather, now, LOGICAL_W, LOGICAL_H)
+        g.flow.weather_fade = 0.0
+        g.flow.biome_drift = WATCH_DRIFT
+        flow_show_banner(mut g.flow, now)
+    }
+}
+
+priv fn do_respawn(mut g: Game) {
+    let anchor = rw_world.platform_behind(g.world, g.player.x)
+    if anchor.valid {
+        g.player = rw_player.player_new(anchor.x + anchor.w * 0.5, anchor.y - 100.0)
+    } else {
+        g.player = rw_player.player_new(80.0, rw_world.GROUND_Y - 90.0)
+    }
+    g.flow.respawn_timer = 0.0
+    events_push(mut g.events, .PetSignal(.Respawn))
+    rw_player.camera_snap(mut g.camera, g.player.x, g.player.y - rw_player.CAM_SKY_OFFSET)
+    cue_push(mut g, .Back)
+}
+
+priv fn start_respawn(mut g: Game) {
+    g.flow.respawn_timer = RESPAWN_TIME
+    g.player.vx = 0.0
+    g.player.vy = 0.0
+    events_push(mut g.events, .PetSignal(.Fall))
+    cue_push(mut g, .Fall)
+}
+
+pub fn step_player(mut g: Game, dt: f32, inp: rw_host.InputFrame) {
+    let in_memory = memory_active(g.flow)
+    let watch = g.flow.watch
+    let zeroed = in_memory || watch
+    let manual_dir = if zeroed { 0.0 } else { inp.move_dir }
+    let jp = if zeroed { false } else { inp.jump_pressed }
+    let jh = if zeroed { false } else { inp.jump_held }
+    let guiding = !zeroed && inp.steer_active
+    let ai_factor = if zeroed { 1.0 } else if guiding { 0.0 } else { g.pet.ai_control_factor }
+    if guiding && !rw_pet.lead_user_leading(g.pet) {
+        g.player.jump_buffer = 0.0
+        g.player.effective_dir = 0.0
+    }
+    let ai = rw_player.AiInput {
+        factor: ai_factor
+        dir: g.pet.intent_dir
+        jump_pressed: ai_factor > 0.0 && g.pet.intent_jump_pressed
+        jump_held: ai_factor > 0.0 && g.pet.intent_jump_held
+        custom_jump: g.pet.intent_custom_jump
+        has_custom: g.pet.intent_has_custom
+    }
+    let player = g.player
+    let out = rw_player.update(mut player, dt, manual_dir, jp, jh, g.world, ai)
+    g.player = player
+    if out.jumped {
+        if out.double_jumped { cue_push(mut g, .DoubleJump) } else { cue_push(mut g, .Jump) }
+    }
+    if out.landed {
+        rw_player.fx_land(mut g.fx, out.land_impact)
+        if out.land_impact > 520.0 { cue_push(mut g, .LandHard) } else { cue_push(mut g, .LandSoft) }
+    }
+    if out.consumed_ai { rw_pet.consume_intent(mut g.pet) }
+    let sup = rw_world.support_below(g.world, g.player.x, g.player.y + rw_player.HITBOX_HALF, 30.0)
+    let ground_ref = if sup.valid {
+        sup.y
+    } else if g.player.on_ground {
+        g.player.y + rw_player.HITBOX_HALF
+    } else {
+        g.camera.y + rw_player.CAM_SKY_OFFSET
+    }
+    rw_player.camera_update(mut g.camera, dt, player, ground_ref, watch, g.clock.time, g.device.reduced_motion)
+}
+
+pub fn step_world(mut g: Game, dt: f32, inp: rw_host.InputFrame) {
+    if g.flow.respawn_timer > 0.0 {
+        g.flow.respawn_timer -= dt
+        g.player.vx = 0.0
+        g.player.vy = 0.0
+        if g.flow.respawn_timer <= 0.0 { do_respawn(mut g) }
+        return
+    }
+    if g.player.y > rw_world.world_lowest_y(g.world) + FALL_MARGIN {
+        start_respawn(mut g)
+        return
+    }
+    let _ = rw_world.world_update(mut g.world, g.player.x)
+    step_player(mut g, dt, inp)
+}

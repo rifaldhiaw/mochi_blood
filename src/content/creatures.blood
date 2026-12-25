@@ -1,0 +1,316 @@
+// owns: per-biome encounter creatures (typed CreatureKind), spawning, wandering, friendly greeting hops
+// reads: rw_world platforms slice, rw_player.Player, rw_core.rng
+// writes: Creatures (list bounded by MAX_ALIVE -> zero heap alloc)
+// invariants: one creature kind per biome; greeting fires once per cool-down and bumps `greeted`
+namespace rw_content
+
+@derive(Copy, Eq)
+pub enum CreatureKind { Pigeon, Bunny, Squirrel, Crab, Fox }
+
+pub const MAX_ALIVE: u64 = 2u64
+pub const SPAWN_PAD: f32 = 26.0
+
+pub fn creature_index(k: CreatureKind) -> u64 {
+    match k {
+        .Pigeon => 0u64
+        .Bunny => 1u64
+        .Squirrel => 2u64
+        .Crab => 3u64
+        .Fox => 4u64
+    }
+}
+
+pub fn kind_for_biome(b: Biome) -> CreatureKind {
+    match b {
+        .Meadow => .Bunny
+        .Grove => .Squirrel
+        .Shore => .Crab
+        .Aurora => .Fox
+        .City => .Pigeon
+    }
+}
+
+pub fn wander_speed(k: CreatureKind) -> f32 {
+    match k {
+        .Crab => 24.0
+        .Pigeon => 30.0
+        .Bunny => 36.0
+        .Squirrel => 48.0
+        .Fox => 42.0
+    }
+}
+
+pub fn greet_speed(k: CreatureKind) -> f32 {
+    match k {
+        .Crab => 12.0
+        .Pigeon => 14.0
+        .Bunny => 20.0
+        .Squirrel => 22.0
+        .Fox => 18.0
+    }
+}
+
+pub fn react_radius(k: CreatureKind) -> f32 {
+    match k {
+        .Crab => 92.0
+        .Pigeon => 108.0
+        .Bunny => 104.0
+        .Squirrel => 122.0
+        .Fox => 128.0
+    }
+}
+
+@derive(Copy)
+pub struct Creature {
+    kind: CreatureKind
+    scale: f32
+    x: f32
+    y: f32
+    dir: f32
+    phase: f32
+    timer: f32
+    alert: f32
+    cool: f32
+    plat_x: f32
+    plat_w: f32
+}
+
+pub struct Creatures {
+    list: Vec<Creature>
+    rng: rw_core.Rng
+    spawn_timer: f32
+}
+
+@derive(Copy)
+pub struct CreatureOut {
+    cues: CueList
+    greeted: u32
+}
+
+@derive(Copy)
+pub struct Friend {
+    valid: bool
+    x: f32
+    y: f32
+    kind: CreatureKind
+}
+
+pub fn friend_none() -> Friend { Friend { valid: false, x: 0.0, y: 0.0, kind: .Pigeon } }
+
+pub fn creatures_new(seed: u64) -> Creatures {
+    Creatures {
+        list: Vec.with_capacity<Creature>(MAX_ALIVE)
+        rng: rw_core.rng_new(seed ^ 0xC2EA7u64)
+        spawn_timer: 2.2
+    }
+}
+
+pub fn creatures_retune(mut c: Creatures, seed: u64) {
+    c.list.clear()
+    c.rng = rw_core.rng_new(seed ^ 0xC2EA7u64)
+    c.spawn_timer = 2.2
+}
+
+priv fn platform_supports(platforms: [rw_world.Platform], x: f32, y: f32) -> bool {
+    for plat in platforms {
+        if x >= plat.x - 8.0 && x <= plat.x + plat.w + 8.0 && rw_core.absf(plat.y - y) < 2.0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn spot_busy(list: [Creature], x: f32, y: f32) -> bool {
+    for cr in list {
+        if rw_core.absf(cr.y - y) < 4.0 && rw_core.absf(cr.x - x) < 300.0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn plat_ok(plat: rw_world.Platform, p: rw_player.Player) -> bool {
+    if plat.w < 190.0 { return false }
+    if plat.x + plat.w < p.x - 860.0 || plat.x > p.x + 860.0 { return false }
+    if plat.y < p.y - 420.0 || plat.y > p.y + 340.0 { return false }
+    true
+}
+
+priv fn try_spawn(mut c: Creatures, biome: Biome, p: rw_player.Player, platforms: [rw_world.Platform]) {
+    let eligible: u64 = 0u64
+    for plat in platforms {
+        if plat_ok(plat, p) { eligible += 1u64 }
+    }
+    if eligible == 0u64 {
+        c.spawn_timer = 1.8
+        return
+    }
+    let want = rw_core.rng_int(mut c.rng, eligible)
+    let seen: u64 = 0u64
+    let picked = false
+    let px0: f32 = 0.0
+    let py0: f32 = 0.0
+    let pw0: f32 = 0.0
+    for plat in platforms {
+        if picked { continue }
+        if !plat_ok(plat, p) { continue }
+        if seen == want {
+            picked = true
+            px0 = plat.x
+            py0 = plat.y
+            pw0 = plat.w
+        } else {
+            seen += 1u64
+        }
+    }
+    if !picked {
+        c.spawn_timer = 1.6
+        return
+    }
+    let lo = px0 + SPAWN_PAD + 18.0
+    let hi = px0 + pw0 - SPAWN_PAD - 18.0
+    let xr = rw_core.rng_range(mut c.rng, lo, hi)
+    let min_d: f32 = 230.0
+    let x = xr
+    if rw_core.absf(xr - p.x) < min_d {
+        let right_lo = rw_core.maxf(lo, p.x + min_d)
+        let left_hi = rw_core.minf(hi, p.x - min_d)
+        if right_lo < hi {
+            x = rw_core.rng_range(mut c.rng, right_lo, hi)
+        } else if left_hi > lo {
+            x = rw_core.rng_range(mut c.rng, lo, left_hi)
+        } else {
+            c.spawn_timer = 1.8
+            return
+        }
+    }
+    if spot_busy(c.list.view_of(), x, py0) {
+        c.spawn_timer = 1.8
+        return
+    }
+    let kind = kind_for_biome(biome)
+    let scale = 0.70 + rw_core.rng_f32(mut c.rng) * 0.56
+    let dir: f32 = if rw_core.rng_bool(mut c.rng) { 1.0 } else { -1.0 }
+    let phase = rw_core.rng_f32(mut c.rng) * rw_core.TAU
+    c.list.push(Creature { kind, scale, x, y: py0, dir, phase, timer: 0.5 + rw_core.rng_range(mut c.rng, 0.0, 1.5), alert: 0.0, cool: 0.0, plat_x: px0, plat_w: pw0 })
+    c.spawn_timer = 4.5 + rw_core.rng_range(mut c.rng, 0.0, 5.5)
+}
+
+pub fn spawn_at(mut c: Creatures, biome: Biome, x: f32, y: f32, plat_x: f32, plat_w: f32) -> bool {
+    if c.list.len() >= MAX_ALIVE || plat_w < 190.0 { return false }
+    if spot_busy(c.list.view_of(), x, y) { return false }
+    let lo = plat_x + SPAWN_PAD
+    let hi = plat_x + plat_w - SPAWN_PAD
+    let fx = rw_core.clampf(x, lo, hi)
+    let kind = kind_for_biome(biome)
+    let scale = 0.70 + rw_core.rng_f32(mut c.rng) * 0.56
+    let dir: f32 = if rw_core.rng_bool(mut c.rng) { 1.0 } else { -1.0 }
+    let phase = rw_core.rng_f32(mut c.rng) * rw_core.TAU
+    let timer = 1.2 + rw_core.rng_range(mut c.rng, 0.0, 1.4)
+    c.list.push(Creature { kind, scale, x: fx, y, dir, phase, timer, alert: 0.0, cool: 0.0, plat_x, plat_w })
+    true
+}
+
+pub fn nearest_friend(c: Creatures, px: f32, py: f32, range: f32) -> Friend {
+    let best = friend_none()
+    let best_d = range * range
+    for cr in c.list {
+        let dx = cr.x - px
+        let dy = cr.y - py
+        if rw_core.absf(dy) <= 260.0 {
+            let d = dx * dx + dy * dy
+            if d > 24.0 * 24.0 && d < best_d {
+                best_d = d
+                best = Friend { valid: true, x: cr.x, y: cr.y, kind: cr.kind }
+            }
+        }
+    }
+    best
+}
+
+pub fn update_creatures(mut c: Creatures, biome: Biome, p: rw_player.Player, dt: f32, platforms: [rw_world.Platform]) -> CreatureOut {
+    let out = CreatureOut { cues: cues_empty(), greeted: 0u32 }
+    let mut_i = c.list.len()
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let cr = c.list[mut_i]
+        let far = rw_core.absf(cr.x - p.x) > 1900.0
+        if far || !platform_supports(platforms, cr.x, cr.y) {
+            let _ = c.list.try_remove(mut_i)
+        }
+    }
+    c.spawn_timer -= dt
+    if c.spawn_timer <= 0.0 && c.list.len() < MAX_ALIVE {
+        let gate = rw_core.rng_f32(mut c.rng)
+        if gate < 0.40 {
+            c.spawn_timer = 1.1 + rw_core.rng_range(mut c.rng, 0.0, 1.6)
+        } else {
+            try_spawn(mut c, biome, p, platforms)
+        }
+    }
+    move_creatures(mut c, p, dt, mut out)
+    out
+}
+
+priv fn move_creatures(mut c: Creatures, p: rw_player.Player, dt: f32, mut out: CreatureOut) {
+    let mut_j = c.list.len()
+    while mut_j > 0u64 {
+        mut_j -= 1u64
+        step_creature(mut c, mut_j, p, dt, mut out)
+    }
+}
+
+priv fn step_creature(mut c: Creatures, at: u64, p: rw_player.Player, dt: f32, mut out: CreatureOut) {
+    let cr = c.list[at]
+    let dx = cr.x - p.x
+    let dy = cr.y - p.y
+    let rr = react_radius(cr.kind) * (0.74 + cr.scale * 0.30)
+    let mut_alert = cr.alert
+    let mut_cool = rw_core.maxf(0.0, cr.cool - dt)
+    let phase = cr.phase + dt * (if mut_alert > 0.0 { 9.0 } else { 2.4 })
+    let nalert = rw_core.maxf(0.0, cr.alert - dt)
+    let mut_dir = cr.dir
+    let mut_timer = cr.timer
+    let mut_x = cr.x
+    if cr.alert <= 0.0 && mut_cool <= 0.0 && rw_core.absf(dx) < rr && rw_core.absf(dy) < 130.0 {
+        cue_push(mut out.cues, .CreatureCall)
+        out.greeted += 1u32
+        mut_alert = 1.4 + rw_core.rng_range(mut c.rng, 0.0, 0.7)
+        mut_dir = if dx >= 0.0 { 1.0 } else { -1.0 }
+        mut_cool = 12.0
+    }
+    if nalert > 0.0 {
+        let hop = 0.55 + 0.45 * rw_core.absf(std.f32.sin(phase * 3.0))
+        mut_x = cr.x + mut_dir * greet_speed(cr.kind) * hop * dt
+    } else {
+        mut_timer = cr.timer - dt
+        if mut_timer <= 0.0 {
+            let roll = rw_core.rng_f32(mut c.rng)
+            if roll < 0.42 {
+                mut_dir = 0.0
+                mut_timer = 0.6 + rw_core.rng_range(mut c.rng, 0.0, 1.0)
+            } else {
+                mut_dir = if roll < 0.70 { -1.0 } else { 1.0 }
+                mut_timer = 0.8 + rw_core.rng_range(mut c.rng, 0.0, 1.6)
+            }
+        }
+        if mut_dir != 0.0 { mut_x += mut_dir * wander_speed(cr.kind) * dt }
+    }
+    let lo = cr.plat_x + SPAWN_PAD
+    let hi = cr.plat_x + cr.plat_w - SPAWN_PAD
+    if mut_x < lo { mut_x = lo; mut_dir = 1.0 }
+    if mut_x > hi { mut_x = hi; mut_dir = -1.0 }
+    c.list[at] = Creature {
+        kind: cr.kind
+        scale: cr.scale
+        x: mut_x
+        y: cr.y
+        dir: mut_dir
+        phase
+        timer: mut_timer
+        alert: mut_alert
+        cool: mut_cool
+        plat_x: cr.plat_x
+        plat_w: cr.plat_w
+    }
+}

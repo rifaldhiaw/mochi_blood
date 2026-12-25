@@ -1,0 +1,30 @@
+// owns: pure checks for the bucket index over sorted intervals
+// reads: rw_core.grid
+// writes: nothing
+// invariants: every interval overlapping a query x appears at or after grid_start(x)
+namespace rw_core
+
+@derive(Copy)
+struct Seg { x: f32, w: f32 }
+
+test "grid start never skips an interval that overlaps the query point" {
+    let segs: [Seg; 4] = [
+        Seg { x: 0.0, w: 100.0 },
+        Seg { x: 150.0, w: 50.0 },
+        Seg { x: 400.0, w: 200.0 },
+        Seg { x: 900.0, w: 50.0 },
+    ]
+    let g = grid_build(segs, 0.0, 1000.0, { s => s.x }, { s => s.w })
+    assert g.cells[0u64] == 0u64
+    for i in 0..4u64 {
+        let seg = segs[i]
+        let q = seg.x + seg.w * 0.5
+        let start = grid_start(g, q)
+        assert start <= i
+        assert segs[start].x + segs[start].w >= q
+        let s2 = grid_start(g, seg.x)
+        assert s2 <= i
+    }
+    assert grid_start(g, 5000.0) == 4u64
+    assert grid_start(g, -500.0) == 0u64
+}

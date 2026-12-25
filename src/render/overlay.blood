@@ -1,0 +1,367 @@
+// owns: non-interactive overlays and the memory cutscene layer: letterbox + caption + dismiss region, biome banner, toast, onboarding tip card, tomorrow card, debug panel
+// reads: rw_app.Game state, palette
+// writes: CmdBuf (g.draw); g.ui.regions for the memory dismiss region
+// invariants: memory mode hides all other HUD and registers one full-view DismissMemory region
+namespace rw_render
+
+pub fn draw_overlays(mut g: rw_app.Game, pal: rw_content.Palette, touch: bool) {
+    let view = rw_core.rect(g.device.view_x, g.device.view_y, g.device.view_w, g.device.view_h)
+    if rw_app.memory_active(g.flow) {
+        draw_memory(mut g, view, touch)
+        return
+    }
+    let t = rw_ui.theme_for(pal)
+    if g.flow.banner_timer > 0.0 && !g.ui.hud_hidden {
+        draw_banner(mut g.draw, view, t, g.flow)
+    } else {
+        draw_toast(mut g.draw, view, t, g.flow, g.ui, pal)
+    }
+    draw_tip(mut g.draw, view, t, g.flow, g.ui, g.device.touch_mode)
+    if g.flow.tomorrow_timer > 0.0 && !g.flow.watch && !g.ui.hud_hidden {
+        draw_tomorrow(mut g.draw, view, t, g.flow, g.progress.home_tier, rw_content.wish_kept_count(g.wish), rw_save.total_count(g.progress.collect))
+    }
+    if g.ui.debug_open {
+        draw_debug(mut g.draw, view, t, g)
+    }
+}
+
+priv fn draw_memory(mut g: rw_app.Game, view: rw_core.Rect, touch: bool) {
+    let ui = g.ui
+    rw_ui.regions_clear(mut ui.regions)
+    let _ = rw_ui.regions_push(mut ui.regions, .MemoryOverlay, .DismissMemory, rw_core.rect(view.x - 20.0, view.y - 20.0, view.w + 40.0, view.h + 40.0), false)
+    let k = rw_app.memory_k(g.flow)
+    if k <= 0.01 {
+        g.ui = ui
+        return
+    }
+    let bar_h = 46.0 * k
+    let dark = rw_core.rgb(0.035, 0.030, 0.070)
+    let a = 0.94 * k
+    rw_render.rect(mut g.draw, view.x, view.y, view.w, bar_h, rw_core.with_a(dark, a))
+    rw_render.rect(mut g.draw, view.x, view.y + view.h - bar_h, view.w, bar_h, rw_core.with_a(dark, a))
+    let text_a = rw_core.clamp01((k - 0.86) / 0.14)
+    if text_a > 0.01 {
+        let gold = rw_core.rgb(1.0, 0.84, 0.46)
+        let cx = view.x + view.w * 0.5
+        let by = view.y + view.h - bar_h
+        let label = rw_content.memory_caption()
+        let lw = rw_ui.text_width(label, 11.6, 2u8)
+        let tx0 = cx - lw * 0.5
+        rw_render.circle(mut g.draw, tx0 - 12.0, by + 19.0, 2.6, rw_core.with_a(gold, 0.92 * text_a))
+        rw_render.text(mut g.draw, tx0, by + 12.5, 11.6, 2u8, rw_core.with_a(gold, 0.96 * text_a), label, 0u8)
+        let hint = rw_content.memory_hint(touch)
+        rw_render.text(mut g.draw, cx, by + 30.0, 9.0, 1u8, rw_core.rgba(0.94, 0.95, 1.0, 0.62 * text_a), hint, 1u8)
+    }
+    g.ui = ui
+}
+
+priv fn draw_banner(mut c: CmdBuf, view: rw_core.Rect, t: rw_ui.Theme, flow: rw_app.Flow) {
+    if flow.banner_timer <= 0.0 { return }
+    let a_in = rw_core.clamp01((3.4 - flow.banner_timer) / 0.35)
+    let a_out = rw_core.clamp01(flow.banner_timer / 0.7)
+    let a = a_in * a_out
+    if a <= 0.01 { return }
+    let cx = view.x + view.w * 0.5
+    let y = view.y + view.h * 0.2
+    rw_render.alpha_push(mut c, a)
+    rw_render.text(mut c, cx + 2.0, y + 2.0, 30.0, 3u8, rw_core.rgba(0.02, 0.02, 0.06, 0.6), rw_content.biome_name(flow.banner_biome), 1u8)
+    rw_render.text(mut c, cx, y, 30.0, 3u8, t.ink, rw_content.biome_name(flow.banner_biome), 1u8)
+    rw_render.text(mut c, cx + 1.5, y + 39.5, 13.0, 2u8, rw_core.rgba(0.02, 0.02, 0.06, 0.5), rw_content.biome_tagline(flow.banner_biome), 1u8)
+    rw_render.text(mut c, cx, y + 38.0, 13.0, 2u8, rw_core.with_a(t.ink_dim, 0.96), rw_content.biome_tagline(flow.banner_biome), 1u8)
+    rw_render.alpha_pop(mut c)
+}
+
+priv fn draw_toast(mut c: CmdBuf, view: rw_core.Rect, t: rw_ui.Theme, flow: rw_app.Flow, ui: rw_ui.UiState, pal: rw_content.Palette) {
+    if flow.watch || ui.hud_hidden { return }
+    if flow.toast is .Some(toast) && flow.toast_timer > 0.0 {
+        if !toast_visible(toast) { return }
+        let a = rw_core.clamp01(flow.toast_timer / 0.35)
+        let title = rw_content.toast_text(toast)
+        let tag = rw_content.toast_tag(toast)
+        let is_welcome = toast == .Welcome
+        let ts: f32 = if is_welcome { 12.0 } else { 12.6 }
+        let tag_size: f32 = 9.6
+        let w1 = rw_ui.text_width(title, ts, 2u8)
+        let w2 = if tag.len() > 0u64 { rw_ui.text_width(tag, tag_size, 1u8) } else { 0.0 }
+        let w = rw_core.minf(view.w - 28.0, (if w1 > w2 { w1 } else { w2 }) + 44.0)
+        let h: f32 = if tag.len() == 0u64 { 32.0 } else { 46.0 }
+        if w + 8.0 > view.w { return }
+        let cx = view.x + view.w * 0.5
+        let densed = view.w < 560.0
+        let base_y = view.y + if densed { 194.0 } else { 69.0 }
+        let y = base_y - (1.0 - a) * 8.0
+        rw_render.alpha_push(mut c, a)
+        let r = rw_core.rect(cx - w * 0.5, y, w, h)
+        rw_render.round_rect(mut c, r.x, r.y, r.w, r.h, r.h * 0.5, rw_core.fade(t.plate, a))
+        rw_render.round_stroke(mut c, r.x, r.y, r.w, r.h, r.h * 0.5, 1.0, rw_core.with_a(t.accent, 0.36 + 0.16 * t.day))
+        if is_welcome {
+            let ty = y + h * 0.5 - ts * 0.58
+            rw_render.text(mut c, cx + 1.2, ty + 1.2, ts, 2u8, rw_core.rgba(0.02, 0.02, 0.05, 0.35), title, 1u8)
+            rw_render.text(mut c, cx, ty, ts, 2u8, rw_core.with_a(t.ink, 0.95), title, 1u8)
+        } else {
+            let ty = y + 8.0
+            rw_render.text(mut c, cx + 1.2, ty + 1.2, ts, 2u8, rw_core.rgba(0.02, 0.02, 0.05, 0.35), title, 1u8)
+            rw_render.text(mut c, cx, ty, ts, 2u8, rw_core.with_a(t.ink, 0.96), title, 1u8)
+            rw_render.text(mut c, cx, y + 26.0, tag_size, 1u8, rw_core.with_a(t.ink_dim, 0.70), tag, 1u8)
+        }
+        rw_render.alpha_pop(mut c)
+        let _ = pal
+    }
+}
+
+priv fn toast_visible(toast: rw_content.Toast) -> bool {
+    match toast {
+        .Welcome => true
+        .WelcomeBack => true
+        .WishKept => true
+        .HomeTier => true
+        .Morning => true
+    }
+}
+
+priv fn draw_tip(mut c: CmdBuf, view: rw_core.Rect, t: rw_ui.Theme, flow: rw_app.Flow, ui: rw_ui.UiState, touch: bool) {
+    if flow.tip is .Some(tip) && flow.tip_timer > 0.0 {
+        if flow.watch || ui.hud_hidden { return }
+        if ui.panel != rw_ui.Panel.None || ui.panel_prev != rw_ui.Panel.None { return }
+        if ui.placing is .Some(_) { return }
+        let label = rw_content.tip_text(tip, touch)
+        let ts: f32 = 10.4
+        let w = rw_ui.text_width(label, ts, 1u8) + 40.0
+        if w + 8.0 > view.w { return }
+        let a = rw_core.clamp01(flow.tip_timer / 0.55)
+        let h: f32 = 26.0
+        let left = view.x + view.w * 0.5 - w * 0.5
+        let y = view.y + view.h - 96.0 - (1.0 - a) * 6.0
+        let gold = t.gold
+        rw_render.alpha_push(mut c, a)
+        rw_ui.pill(mut c, rw_core.rect(left, y, w, h), rw_core.fade(t.plate, 0.94), rw_core.with_a(gold, 0.42))
+        rw_render.circle(mut c, left + 16.0, y + h * 0.5, 2.6, rw_core.with_a(gold, 0.92))
+        rw_render.text(mut c, left + 27.0, y + h * 0.5 - ts * 0.58, ts, 1u8, rw_core.with_a(t.ink, 0.94), label, 0u8)
+        rw_render.alpha_pop(mut c)
+    }
+}
+
+priv fn draw_tomorrow(mut c: CmdBuf, view: rw_core.Rect, t: rw_ui.Theme, flow: rw_app.Flow, home_tier: u32, kept: u32, book_count: u64) {
+    let a = rw_core.clamp01(flow.tomorrow_timer / 0.45)
+    let gold = t.gold
+    let w = rw_core.minf(372.0, view.w - 24.0)
+    let h: f32 = 112.0
+    let cx = view.x + view.w * 0.5
+    let left = cx - w * 0.5
+    let y = view.y + view.h * 0.42 - h * 0.5
+    let max_tw = w - 36.0
+    rw_render.alpha_push(mut c, a)
+    rw_render.round_rect(mut c, left, y, w, h, 18.0, rw_core.fade(t.plate, 0.96))
+    rw_render.round_stroke(mut c, left + 0.8, y + 0.8, w - 1.6, h - 1.6, 17.2, 1.4, rw_core.with_a(gold, 0.46))
+    rw_render.text(mut c, cx + 1.2, y + 13.0 + 1.2, 12.8, 2u8, rw_core.rgba(0.02, 0.02, 0.05, 0.35), "Tomorrow", 1u8)
+    rw_render.text(mut c, cx, y + 13.0, 12.8, 2u8, rw_core.with_a(gold, 0.96), "Tomorrow", 1u8)
+    let done = rw_content.done(home_tier)
+    let next_tier = if done { 3u32 } else { home_tier + 1u32 }
+    let prog = rw_content.progress(next_tier, kept, book_count)
+    let target = rw_content.goal_target(next_tier)
+    if done {
+        let line = "Home complete - a dream home"
+        let ls = rw_core.minf(10.2, max_tw / rw_ui.text_width(line, 1.0, 1u8))
+        rw_render.text(mut c, cx, y + 36.0, ls, 1u8, rw_core.with_a(t.ink, 0.94), line, 1u8)
+    } else {
+        let prefix = "Home goal: "
+        let suffix1 = " ("
+        let suffix2 = ")"
+        let gtitle = rw_content.goal_title(next_tier)
+        let ps: f32 = 10.2
+        let w1 = rw_ui.text_width(prefix, 1.0, 1u8)
+        let w2 = rw_ui.text_width(gtitle, 1.0, 1u8)
+        let w3 = rw_ui.text_width(suffix1, 1.0, 1u8)
+        let wp = rw_ui.num_width(prog, 1.0)
+        let ws = rw_ui.text_width("/", 1.0, 1u8)
+        let wt = rw_ui.num_width(target, 1.0)
+        let w4 = rw_ui.text_width(suffix2, 1.0, 1u8)
+        let u = w1 + w2 + w3 + wp + ws + wt + w4
+        let ls = rw_core.minf(ps, max_tw / u)
+        let mut_x = cx - u * ls * 0.5
+        let ty = y + 36.0
+        let col = rw_core.with_a(t.ink, 0.94)
+        rw_render.text(mut c, mut_x, ty, ls, 1u8, col, prefix, 0u8)
+        mut_x += w1 * ls
+        rw_render.text(mut c, mut_x, ty, ls, 1u8, col, gtitle, 0u8)
+        mut_x += w2 * ls
+        rw_render.text(mut c, mut_x, ty, ls, 1u8, col, suffix1, 0u8)
+        mut_x += w3 * ls
+        rw_ui.text_num(mut c, mut_x, ty, ls, 1u8, col, prog, 0u8)
+        mut_x += wp * ls
+        rw_render.text(mut c, mut_x, ty, ls, 1u8, col, "/", 0u8)
+        mut_x += ws * ls
+        rw_ui.text_num(mut c, mut_x, ty, ls, 1u8, col, target, 0u8)
+        mut_x += wt * ls
+        rw_render.text(mut c, mut_x, ty, ls, 1u8, col, suffix2, 0u8)
+    }
+    if done {
+        let line = "Every upgrade is home."
+        let ls = rw_core.minf(8.8, max_tw / rw_ui.text_width(line, 1.0, 1u8))
+        rw_render.text(mut c, cx, y + 55.0, ls, 1u8, rw_core.with_a(t.ink_dim, 0.74), line, 1u8)
+    } else {
+        let reward = rw_content.goal_reward(next_tier)
+        let prefix = "Next upgrade: "
+        let ps: f32 = 8.8
+        let w1 = rw_ui.text_width(prefix, 1.0, 1u8)
+        let w2 = rw_ui.text_width(reward, 1.0, 1u8)
+        let ls = rw_core.minf(ps, max_tw / (w1 + w2))
+        let mut_x = cx - (w1 + w2) * ls * 0.5
+        let col = rw_core.with_a(t.ink_dim, 0.74)
+        rw_render.text(mut c, mut_x, y + 55.0, ls, 1u8, col, prefix, 0u8)
+        rw_render.text(mut c, mut_x + w1 * ls, y + 55.0, ls, 1u8, col, reward, 0u8)
+    }
+    let dawn = "A fresh wish will be waiting at dawn."
+    let dw = rw_ui.text_width(dawn, 1.0, 1u8)
+    let ds = rw_core.minf(9.4, max_tw / dw)
+    rw_render.glow(mut c, cx, y + 80.0, 72.0, rw_core.with_a(gold, 0.10))
+    rw_render.text(mut c, cx, y + 75.0, ds, 1u8, rw_core.with_a(gold, 0.92), dawn, 1u8)
+    rw_render.text(mut c, cx, y + 93.0, 8.2, 1u8, rw_core.with_a(t.ink_dim, 0.62), "Mochi will wake to a new day.", 1u8)
+    rw_render.alpha_pop(mut c)
+}
+
+priv fn pet_state_name(s: rw_pet.PetState) -> str {
+    match s {
+        .Idle => "Idle"
+        .Wander => "Wander"
+        .Gap => "Gap"
+        .JumpAcross => "Jump"
+        .Pounce => "Pounce"
+        .SeekFood => "Food"
+        .SeekComfort => "Home"
+        .Sleep => "Sleep"
+        .Shocked => "Shock"
+        .Play => "Play"
+        .Explore => "Explore"
+    }
+}
+
+priv fn wish_kind_name(k: rw_content.WishKind) -> str {
+    match k {
+        .Place => "place"
+        .Friend => "friend"
+        .Snack => "snack"
+        .Gift => "gift"
+    }
+}
+
+priv fn ov_period_name(p: rw_content.Period) -> str {
+    match p {
+        .Dawn => "Morning"
+        .Day => "Noon"
+        .Afternoon => "Afternoon"
+        .Dusk => "Evening"
+        .Night => "Night"
+    }
+}
+
+priv fn speed_name(s: rw_ui.TimeSpeed) -> str {
+    match s {
+        .Paused => "Pause"
+        .Slow => "Slow"
+        .Normal => "Normal"
+        .Fast => "Fast"
+    }
+}
+
+priv fn pct(v: f32) -> u64 {
+    (rw_core.clamp01(v) * 100.0).to_u64()
+}
+
+priv fn debug_label(mut c: CmdBuf, x: f32, y: f32, label: str, t: rw_ui.Theme) {
+    rw_render.text(mut c, x, y, 9.4, 2u8, rw_core.with_a(t.ink_dim, 0.62), label, 0u8)
+}
+
+priv fn debug_val(mut c: CmdBuf, x: f32, y: f32, s: str, t: rw_ui.Theme) -> f32 {
+    rw_render.text(mut c, x, y, 10.0, 1u8, rw_core.with_a(t.ink, 0.94), s, 0u8)
+    return x + rw_ui.text_width(s, 10.0, 1u8)
+}
+
+priv fn debug_val_num(mut c: CmdBuf, x: f32, y: f32, v: u64, t: rw_ui.Theme) -> f32 {
+    rw_ui.text_num(mut c, x, y, 10.0, 1u8, rw_core.with_a(t.ink, 0.94), v, 0u8)
+    return x + rw_ui.num_width(v, 10.0)
+}
+
+priv fn draw_debug(mut c: CmdBuf, view: rw_core.Rect, t: rw_ui.Theme, g: rw_app.Game) {
+    let w = rw_core.minf(430.0, view.w - 16.0)
+    let h: f32 = 196.0
+    let cx = view.x + view.w * 0.5
+    let r = rw_core.rect(cx - w * 0.5, view.y + 132.0, w, h)
+    rw_ui.glass_plate(mut c, r, 16.0, t, 1.0)
+    rw_render.text(mut c, r.x + 14.0, r.y + 11.0, 12.0, 2u8, rw_core.with_a(t.ink, 0.96), "Debug", 0u8)
+    rw_render.text(mut c, r.x + r.w - 14.0, r.y + 12.5, 9.2, 1u8, rw_core.with_a(t.ink_dim, 0.55), "` or hold dial", 2u8)
+    let x = r.x + 14.0
+    let y0 = r.y + 36.0
+    let period = rw_app.clock_period(g.clock)
+    let pname = ov_period_name(period)
+    let sname = speed_name(g.clock.speed)
+    let prog = pct(g.clock.progress)
+    debug_label(mut c, x, y0, "clock", t)
+    let mut_vx = debug_val(mut c, x + 54.0, y0, pname, t)
+    mut_vx = debug_val(mut c, mut_vx + 4.0, y0, " / ", t)
+    mut_vx = debug_val(mut c, mut_vx, y0, sname, t)
+    mut_vx = debug_val(mut c, mut_vx, y0, " / ", t)
+    mut_vx = debug_val_num(mut c, mut_vx, y0, prog, t)
+    let _ = debug_val(mut c, mut_vx, y0, "%", t)
+    let biome = rw_content.biome_at_x(g.player.x)
+    let bname = rw_content.biome_short(biome)
+    let band = rw_content.chunk_of_x(g.player.x)
+    debug_label(mut c, x, y0 + 20.0, "place", t)
+    let mut_vx = debug_val(mut c, x + 54.0, y0 + 20.0, bname, t)
+    let mut_vx = debug_val(mut c, mut_vx + 4.0, y0 + 20.0, " / band ", t)
+    let _ = debug_val_num(mut c, mut_vx, y0 + 20.0, band.to_u64(), t)
+    let en = pct(g.pet.energy)
+    let co = pct(1.0 - g.pet.stress)
+    let bo = pct(g.pet.affection)
+    let hu = pct(g.pet.hunger)
+    let bd = pct(g.pet.boredom)
+    debug_label(mut c, x, y0 + 40.0, "mochi", t)
+    let mut_vx = debug_val(mut c, x + 54.0, y0 + 40.0, "energy ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 40.0, en, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 40.0, " comfort ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 40.0, co, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 40.0, " bond ", t)
+    let _ = debug_val_num(mut c, mut_vx, y0 + 40.0, bo, t)
+    let mut_vx = debug_val(mut c, x + 54.0, y0 + 58.0, "hunger ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 58.0, hu, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 58.0, " bored ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 58.0, bd, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 58.0, " state ", t)
+    let _ = debug_val(mut c, mut_vx, y0 + 58.0, pet_state_name(g.pet.state), t)
+    let day = rw_content.wish_day_count(g.wish)
+    let wk = wish_kind_name(rw_content.wish_kind(g.wish))
+    let kept = rw_content.wish_kept_count(g.wish).to_u64()
+    let tier = g.progress.home_tier.to_u64()
+    debug_label(mut c, x, y0 + 78.0, "wish", t)
+    let mut_vx = debug_val(mut c, x + 54.0, y0 + 78.0, "day ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 78.0, day, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 78.0, wk, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 78.0, " kept ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 78.0, kept, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 78.0, " tier ", t)
+    let _ = debug_val_num(mut c, mut_vx, y0 + 78.0, tier, t)
+    let pl = rw_save.count_of(g.progress.collect, .Places)
+    let cr = rw_save.count_of(g.progress.collect, .Creatures)
+    let sn = rw_save.count_of(g.progress.collect, .Snacks)
+    let it = rw_save.count_of(g.progress.collect, .Toys)
+    debug_label(mut c, x, y0 + 98.0, "book", t)
+    let mut_vx = debug_val(mut c, x + 54.0, y0 + 98.0, "places ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 98.0, pl, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 98.0, " critters ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 98.0, cr, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 98.0, " snacks ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 98.0, sn, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 98.0, " toys ", t)
+    let _ = debug_val_num(mut c, mut_vx, y0 + 98.0, it, t)
+    let px = g.player.x.to_u64()
+    let nest = if g.spots.has_nest { "yes" } else { "no" }
+    let seed = g.seed
+    debug_label(mut c, x, y0 + 118.0, "world", t)
+    let mut_vx = debug_val(mut c, x + 54.0, y0 + 118.0, "seed ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 118.0, seed, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 118.0, " x ", t)
+    let mut_vx = debug_val_num(mut c, mut_vx, y0 + 118.0, px, t)
+    let mut_vx = debug_val(mut c, mut_vx + 6.0, y0 + 118.0, " nest ", t)
+    let _ = debug_val(mut c, mut_vx, y0 + 118.0, nest, t)
+    rw_render.text(mut c, x, y0 + 144.0, 9.4, 1u8, rw_core.with_a(t.ink_dim, 0.72), "1-5 period  T speed  B/N biome  R restart  H hud  K controls", 0u8)
+}

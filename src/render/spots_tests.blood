@@ -1,0 +1,20 @@
+// owns: spot marker and wish cue draw checks
+// reads: rw_render (spots), rw_world, rw_content, rw_player
+// writes: nothing
+// invariants: off-screen wish cues emit nothing; visible cues emit a beacon
+namespace rw_render
+
+test "wish cue draws on screen and culls off screen" {
+    let c = cmd_new(4096u64)
+    let cam = rw_player.camera_new(0.0, 300.0)
+    let pal = rw_content.palette_at(0.5)
+    draw_wish_cue(mut c, true, 40.0, 450.0, false, cam, pal, 1.0)
+    assert cmd_count(c) > 4u64
+    cmd_clear(mut c)
+    draw_wish_cue(mut c, true, 5000.0, 450.0, false, cam, pal, 1.0)
+    assert cmd_count(c) == 0u64
+    draw_wish_cue(mut c, false, 40.0, 450.0, false, cam, pal, 1.0)
+    assert cmd_count(c) == 0u64
+    draw_wish_cue(mut c, true, 40.0, 450.0, true, cam, pal, 1.0)
+    assert cmd_count(c) == 0u64
+}

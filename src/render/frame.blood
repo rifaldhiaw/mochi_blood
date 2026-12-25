@@ -1,0 +1,71 @@
+// owns: frame render entry: palette/blend selection, memory zoom transform, layer order (sky -> ridge -> world -> spots -> house -> actors -> weather -> HUD -> overlays), copies bytes to host out buffer
+// reads: rw_app.Game
+// writes: g.draw buffer; copies into out slice; returns bytes written
+// invariants: never writes past out.len(); render is a pure read of sim state except ui.regions/draw buffer
+namespace rw_render
+
+pub fn draw_frame(mut g: rw_app.Game, mut out: [u8]) -> u64 {
+    rw_render.cmd_clear(mut g.draw)
+    let progress = g.clock.progress
+    let bl = rw_content.blend_at_x(g.player.x)
+    let pal_cur = rw_content.palette_at_biome(progress, g.flow.biome)
+    let pal = if bl.prev != bl.cur {
+        rw_content.blend_palette(rw_content.palette_at_biome(progress, bl.prev), pal_cur, bl.mix)
+    } else {
+        pal_cur
+    }
+    let biome = bl.cur
+    let presence = rw_content.edge_fade(g.player.x)
+    let mk = rw_app.memory_k(g.flow)
+    let time = g.clock.time
+    let cam = g.camera
+    rw_render.draw_sky(mut g.draw, pal, biome, presence, cam, time)
+    let zooming = mk > 0.001
+    if zooming {
+        let mx = rw_player.cam_to_stage_x(cam, g.player.x)
+        let my = rw_player.cam_to_stage_y(cam, g.player.y)
+        let zoom_final = 1.0 + rw_app.MEM_ZOOM
+        let zoom = 1.0 + rw_app.MEM_ZOOM * mk
+        let tx = mk * (rw_player.STAGE_W * 0.5 - zoom_final * mx)
+        let ty = mk * (rw_player.STAGE_H * 0.50 - zoom_final * my)
+        rw_render.push_xform(mut g.draw, tx, ty, 0.0, zoom, zoom)
+    }
+    rw_render.draw_ridge_crest(mut g.draw, pal, g.player.x, cam)
+    rw_render.draw_world(mut g.draw, g.world, cam, pal, biome, time)
+    rw_render.draw_spots(mut g.draw, g.spots, g.world, cam, pal, time, g.player.x, g.spots.has_nest)
+    let nest = rw_world.nest_spot(g.spots)
+    let kept = rw_content.wish_kept_count(g.wish)
+    let discoveries = rw_world.discovery_count(g.spots)
+    rw_render.draw_house(mut g.draw, nest, g.progress.home_tier, kept, discoveries, cam, pal, time)
+    let wc = rw_app.wish_cue(g, g.player.x, g.player.y)
+    let wish_gift = rw_content.wish_active(g.wish) && rw_content.wish_kind(g.wish) == .Gift
+    rw_render.draw_wish_cue(mut g.draw, wc.valid, wc.x, wc.y, wish_gift, cam, pal, time)
+    rw_render.draw_creatures(mut g.draw, g.creatures, cam)
+    rw_render.draw_items(mut g.draw, g.items, cam, pal, time)
+    let p = g.player
+    let mood = g.pet.mood
+    let sleep_at_nest = g.pet.state == .Sleep && rw_world.at_nest(g.spots, p.x, p.y)
+    rw_render.draw_mochi(mut g.draw, p, g.fx, mood, cam, time)
+    if sleep_at_nest { rw_render.draw_sleeper(mut g.draw, nest, g.progress.home_tier, cam, time) }
+    rw_render.draw_fx(mut g.draw, g.fx, p, cam)
+    let w_alpha = g.flow.weather_fade * (0.22 + 0.78 * rw_core.clamp01((bl.mix - 0.5) * 2.2))
+    if w_alpha > 0.01 {
+        rw_render.alpha_push(mut g.draw, w_alpha)
+        rw_render.draw_weather(mut g.draw, g.weather, pal, cam, time)
+        rw_render.alpha_pop(mut g.draw)
+    }
+    rw_render.draw_ambient_life(mut g.draw, pal, biome, presence, time)
+    if zooming { rw_render.pop(mut g.draw) }
+    if g.flow.biome_fade > 0.001 {
+        let veil = std.f32.sin(g.flow.biome_fade * rw_core.PI) * 0.55
+        rw_render.rect(mut g.draw, 0.0, 0.0, rw_player.STAGE_W, rw_player.STAGE_H, rw_core.rgba(0.035, 0.03, 0.07, veil))
+    }
+    rw_render.draw_hud(mut g, pal)
+    rw_render.draw_overlays(mut g, pal, g.device.touch_mode)
+    let bytes = rw_render.cmd_bytes(g.draw)
+    let n = bytes.len()
+    let cap = out.len()
+    let m = if n < cap { n } else { cap }
+    for i in 0..m { out[i] = bytes[i] }
+    m
+}

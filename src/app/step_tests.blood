@@ -1,0 +1,60 @@
+// owns: checks for the step pipeline: input pump -> physics -> camera follow, watch mode toggle, biome travel, pause while memory is active
+// reads: rw_app (step, flow, state, cutscene), rw_host, rw_content
+// writes: nothing
+// invariants: held keys move Mochi right; watch mode hands control to AI; travel lands on a platform in the target biome
+namespace rw_app
+
+test "holding right moves Mochi and the camera follows" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    for _ in 0..30u64 { step_fixed(mut g, FIXED_DT) }
+    let x0 = g.player.x
+    let cx0 = g.camera.x
+    let _ = rw_host.input_push(mut g.input, .KeyDown, 68u32, 0u32, 0.0, 0.0)
+    for _ in 0..90u64 { step_fixed(mut g, FIXED_DT) }
+    let _ = rw_host.input_push(mut g.input, .KeyUp, 68u32, 0u32, 0.0, 0.0)
+    assert g.player.x > x0 + 120.0
+    assert g.camera.x > cx0 + 80.0
+    assert g.player.on_ground || g.player.y < 500.0
+}
+
+test "watch mode toggles with V and closes open panels" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    g.flow.watch = true
+    g.ui.panel = .Items
+    step_fixed(mut g, FIXED_DT)
+    let _ = rw_host.input_push(mut g.input, .KeyDown, 86u32, 0u32, 0.0, 0.0)
+    step_fixed(mut g, FIXED_DT)
+    let _ = rw_host.input_push(mut g.input, .KeyUp, 86u32, 0u32, 0.0, 0.0)
+    assert !g.flow.watch
+    g.ui.panel = .Items
+    let _ = rw_host.input_push(mut g.input, .KeyDown, 86u32, 0u32, 0.0, 0.0)
+    step_fixed(mut g, FIXED_DT)
+    assert g.flow.watch && g.ui.panel == rw_ui.Panel.None
+}
+
+test "travel lands in the target biome and banner shows" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    travel_biome(mut g, .Shore)
+    assert rw_content.biome_at_x(g.player.x) == rw_content.Biome.Shore
+    assert g.flow.biome == rw_content.Biome.Shore
+    assert g.flow.banner_timer > 0.0
+    let sup = rw_world.support_below(g.world, g.player.x, g.player.y, 400.0)
+    assert sup.valid
+    step_fixed(mut g, FIXED_DT)
+    assert rw_content.biome_at_x(g.player.x) == rw_content.Biome.Shore
+}
+
+test "memory pause freezes the clock and a fresh key dismisses it" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    flow_start_memory(mut g.flow, 80.0, 432.0)
+    let p0 = g.clock.progress
+    for _ in 0..20u64 { step_fixed(mut g, FIXED_DT) }
+    assert g.clock.progress == p0
+    let _ = rw_host.input_push(mut g.input, .KeyDown, 32u32, 0u32, 0.0, 0.0)
+    step_fixed(mut g, FIXED_DT)
+    assert g.flow.memory.phase == MemPhase.Out
+}

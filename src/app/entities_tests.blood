@@ -1,0 +1,20 @@
+// owns: checks for entity-step helpers: sense building carries nest/explore/friend and gravity respawn keeps pet needs valid
+// reads: rw_app (entities, state, flow), rw_content, rw_world
+// writes: nothing
+// invariants: build_sense reflects live spots and watch intents
+namespace rw_app
+
+test "sense carries the home nest and respects watch stay/nap intents" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    let s = build_sense(g, g.player.x, g.player.y, .City)
+    assert s.has_nest && s.nest_x == 80.0
+    assert !s.prefer_stay && !s.prefer_rest
+    g.flow.watch = true
+    g.flow.watch_intent = .Stay
+    let s2 = build_sense(g, g.player.x, g.player.y, .City)
+    assert s2.prefer_stay && !s2.has_explore
+    g.flow.watch_intent = .Nap
+    let s3 = build_sense(g, g.player.x, g.player.y, .City)
+    assert s3.prefer_rest && !s3.has_explore
+}

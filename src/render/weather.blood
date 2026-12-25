@@ -1,0 +1,360 @@
+// owns: weather particle state (rain, petals, leaves, sea spray, snow; dust motes; wind lines), determinism and retuning per biome
+// reads: rw_content palette/weather kind, view size
+// writes: Weather passed `mut`
+// invariants: fixed particle pools (no allocation); particles wrap around the view; retune reset by biome
+namespace rw_render
+
+pub const MAX_DROPS: u64 = 140u64
+pub const MAX_MOTES: u64 = 50u64
+pub const MAX_WINDS: u64 = 7u64
+
+@derive(Copy)
+pub struct Drop { x: f32, y: f32, vx: f32, vy: f32, len: f32, size: f32, phase: f32, seed: u64 }
+
+@derive(Copy)
+pub struct Mote { x: f32, y: f32, vx: f32, vy: f32, phase: f32, size: f32 }
+
+@derive(Copy)
+pub struct Wind { x: f32, y: f32, len: f32, speed: f32, phase: f32 }
+
+pub struct Weather {
+    drops: [Drop; 140]
+    drop_n: u64
+    motes: [Mote; 50]
+    mote_n: u64
+    winds: [Wind; 7]
+    wind_n: u64
+    biome: rw_content.Biome
+    rng: rw_core.Rng
+    initialized: bool
+}
+
+pub fn weather_new() -> Weather {
+    let d = Drop { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, len: 0.0, size: 0.0, phase: 0.0, seed: 0u64 }
+    let m = Mote { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, phase: 0.0, size: 0.0 }
+    let w = Wind { x: 0.0, y: 0.0, len: 0.0, speed: 0.0, phase: 0.0 }
+    Weather {
+        drops: [d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d]
+        drop_n: 0u64
+        motes: [m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m]
+        mote_n: 0u64
+        winds: [w, w, w, w, w, w, w]
+        wind_n: 0u64
+        biome: .City
+        rng: rw_core.rng_new(0x77EA7u64)
+        initialized: false
+    }
+}
+
+priv fn make_drop(mut r: rw_core.Rng, biome: rw_content.Biome, vw: f32, vh: f32, random_y: bool) -> Drop {
+    let x = rw_core.rng_range(mut r, 0.0, vw + 160.0) - 80.0
+    let y = if random_y { rw_core.rng_range(mut r, 0.0, vh) } else { -20.0 }
+    let phase = rw_core.rng_f32(mut r) * rw_core.TAU
+    let seed = rw_core.rng_u64(mut r)
+    let size = 1.0 + rw_core.rng_f32(mut r) * 1.6
+    match biome {
+        .City => Drop { x, y, vx: -70.0, vy: 620.0 + rw_core.rng_f32(mut r) * 220.0, len: 14.0 + rw_core.rng_f32(mut r) * 10.0, size, phase, seed },
+        .Aurora => Drop { x, y, vx: -18.0, vy: 46.0 + rw_core.rng_f32(mut r) * 40.0, len: 0.0, size: 1.8 + rw_core.rng_f32(mut r) * 2.2, phase, seed },
+        .Meadow => Drop { x, y, vx: -26.0, vy: 30.0 + rw_core.rng_f32(mut r) * 22.0, len: 0.0, size: 3.0 + rw_core.rng_f32(mut r) * 2.5, phase, seed },
+        .Grove => Drop { x, y, vx: -34.0, vy: 40.0 + rw_core.rng_f32(mut r) * 26.0, len: 0.0, size: 3.4 + rw_core.rng_f32(mut r) * 3.0, phase, seed },
+        .Shore => Drop { x, y, vx: -10.0, vy: 22.0 + rw_core.rng_f32(mut r) * 18.0, len: 0.0, size: 2.2 + rw_core.rng_f32(mut r) * 2.0, phase, seed },
+    }
+}
+
+priv fn make_mote(mut r: rw_core.Rng) -> Mote {
+    Mote {
+        x: rw_core.rng_f32(mut r)
+        y: rw_core.rng_f32(mut r)
+        vx: rw_core.rng_range(mut r, -12.0, 12.0)
+        vy: rw_core.rng_range(mut r, -16.0, -4.0)
+        phase: rw_core.rng_f32(mut r) * rw_core.TAU
+        size: 1.2 + rw_core.rng_f32(mut r) * 1.8
+    }
+}
+
+priv fn make_wind(mut r: rw_core.Rng) -> Wind {
+    Wind {
+        x: rw_core.rng_f32(mut r)
+        y: rw_core.rng_f32(mut r)
+        len: 60.0 + rw_core.rng_f32(mut r) * 90.0
+        speed: 160.0 + rw_core.rng_f32(mut r) * 200.0
+        phase: rw_core.rng_f32(mut r) * rw_core.TAU
+    }
+}
+
+fn count_drops(b: rw_content.Biome, rain: f32) -> u64 {
+    let _ = rain
+    match b {
+        .City => 140u64
+        .Aurora => 92u64
+        .Meadow => 60u64
+        .Grove => 64u64
+        .Shore => 34u64
+    }
+}
+
+pub fn weather_retune(mut w: Weather, biome: rw_content.Biome, vw: f32, vh: f32) {
+    w.biome = biome
+    w.rng = rw_core.rng_new(0x77EA7u64 + rw_content.biome_index(biome) * 977u64)
+    w.drop_n = count_drops(biome, 0.6)
+    if w.drop_n > MAX_DROPS { w.drop_n = MAX_DROPS }
+    for i in 0..w.drop_n {
+        w.drops[i] = make_drop(mut w.rng, biome, vw, vh, true)
+    }
+    w.mote_n = match biome {
+        .Meadow => 34u64
+        .Grove => 18u64
+        .Shore => 10u64
+        .City => 8u64
+        .Aurora => 16u64
+    }
+    for i in 0..w.mote_n { w.motes[i] = make_mote(mut w.rng) }
+    w.wind_n = 5u64
+    for i in 0..w.wind_n { w.winds[i] = make_wind(mut w.rng) }
+    w.initialized = true
+}
+
+pub fn weather_update(mut w: Weather, dt: f32, pal: rw_content.Palette, vw: f32, vh: f32, time: f32) {
+    if !w.initialized { weather_retune(mut w, pal.biome, vw, vh) }
+    let heavy = 0.32 + 0.68 * pal.rain;
+    let want_drops = count_drops(w.biome, pal.rain)
+    let mut_i: u64 = 0u64
+    while mut_i < w.drop_n {
+        let d = w.drops[mut_i]
+        let mut_x = d.x + (d.vx + std.f32.sin(time * 0.7 + d.phase) * 14.0) * dt
+        let mut_y = d.y + d.vy * dt
+        if mut_y > vh + 30.0 || mut_x < -100.0 {
+            w.drops[mut_i] = make_drop(mut w.rng, w.biome, vw, vh, false)
+        } else {
+            w.drops[mut_i] = Drop { x: mut_x, y: mut_y, vx: d.vx, vy: d.vy, len: d.len, size: d.size, phase: d.phase, seed: d.seed }
+        }
+        mut_i += 1u64
+    }
+    let _ = heavy
+    let _ = want_drops
+    for i in 0..w.mote_n {
+        let m = w.motes[i]
+        let mut_x = m.x + (m.vx + std.f32.sin(time * 0.4 + m.phase) * 10.0) * dt / vw
+        let mut_y = m.y + m.vy * dt / vh
+        if mut_y < -0.05 { mut_y = 1.05 }
+        if mut_x < -0.05 { mut_x = 1.05 }
+        if mut_x > 1.05 { mut_x = -0.05 }
+        w.motes[i] = Mote { x: mut_x, y: mut_y, vx: m.vx, vy: m.vy, phase: m.phase, size: m.size }
+    }
+    for i in 0..w.wind_n {
+        let wd = w.winds[i]
+        let mut_x = wd.x + wd.speed * dt / vw
+        if mut_x > 1.3 { mut_x = -0.3 }
+        w.winds[i] = Wind { x: mut_x, y: wd.y, len: wd.len, speed: wd.speed, phase: wd.phase }
+    }
+}
+
+pub fn drop_count(w: Weather) -> u64 { w.drop_n }
+pub fn mote_count(w: Weather) -> u64 { w.mote_n }
+pub fn wind_count(w: Weather) -> u64 { w.wind_n }
+
+priv fn draw_dust_and_beams(mut c: CmdBuf, w: Weather, pal: rw_content.Palette, time: f32, beam_mult: f32) {
+    if pal.dust <= 0.0 { return }
+    for m in w.motes {
+        let flicker = 0.55 + 0.45 * std.f32.sin(time * 2.2 + m.phase)
+        let alpha = rw_core.clamp01(0.55 * pal.dust * flicker)
+        rw_render.circle(mut c, m.x * SKY_W, m.y * SKY_H, m.size * 0.85, rw_core.rgba(1.0, 0.96, 0.82, alpha))
+    }
+    if pal.dust >= 0.1 && beam_mult > 0.01 {
+        let lx = pal.sun_x * SKY_W
+        let ly = pal.sun_y * (SKY_H * 0.45)
+        for i in 0..3u64 {
+            let seed = i.to_f32() * 2.5
+            let flicker = 0.8 + 0.2 * std.f32.sin(time * 0.5 + seed)
+            let alpha = rw_core.clamp01(0.040 * pal.dust * flicker * beam_mult)
+            let ray_angle = rw_core.PI / 4.0 + i.to_f32() * 0.15 + std.f32.sin(time * 0.1) * 0.03
+            let ray_len = SKY_W * 1.5
+            let beam_w = 50.0 + i.to_f32() * 30.0
+            let dx1 = std.f32.cos(ray_angle - 0.04) * ray_len
+            let dy1 = std.f32.sin(ray_angle - 0.04) * ray_len
+            let dx2 = std.f32.cos(ray_angle + 0.04) * ray_len
+            let dy2 = std.f32.sin(ray_angle + 0.04) * ray_len
+            rw_render.tri(mut c, lx, ly, lx + dx1, ly + dy1, lx + dx2 + beam_w, ly + dy2, rw_core.rgba(1.0, 0.957, 0.847, alpha))
+        }
+    }
+}
+
+priv fn draw_wind_lines(mut c: CmdBuf, w: Weather, r: f32, g: f32, b: f32, base_alpha: f32, time: f32) {
+    if base_alpha < 0.01 { return }
+    for i in 0..w.wind_n {
+        let wl = w.winds[i]
+        let start_x = wl.x * SKY_W
+        let start_y = wl.y * SKY_H * 0.8 + 40.0
+        let line_pixels = wl.len
+        let prev_x = start_x
+        let prev_y = start_y
+        let swing = 0.55 + 0.45 * std.f32.sin(time * 0.6 + wl.phase)
+        let alpha = rw_core.clamp01(base_alpha * swing)
+        for s in 1..=16u64 {
+            let seg_t = s.to_f32() / 16.0
+            let px = start_x + line_pixels * seg_t
+            let taper = std.f32.sin(seg_t * rw_core.PI)
+            let wobble = std.f32.sin(time * 2.8 + px * 0.015 + i.to_f32() * 2.0) * 14.0 * taper
+            let py = start_y + wobble
+            rw_render.line(mut c, prev_x, prev_y, px, py, 1.8, rw_core.rgba(r, g, b, alpha))
+            prev_x = px
+            prev_y = py
+        }
+    }
+}
+
+priv fn drop_opacity(d: Drop) -> f32 {
+    0.60 + 0.40 * rw_core.hash01(d.seed % 997u64 + 3u64)
+}
+
+// Draws active weather particles in stage space (caller applies weather_fade alpha).
+pub fn draw_weather(mut c: CmdBuf, w: Weather, pal: rw_content.Palette, cam: rw_player.Camera, time: f32) {
+    let _ = cam
+    let look = rw_content.look_for(pal.biome)
+    let dayness = rw_core.clamp01((pal.ambient - 0.16) / 0.50)
+    match pal.biome {
+        .Meadow => {
+            let col_a = nuance(look.particle_a, pal, 0.08 + (1.0 - dayness) * 0.32)
+            let col_b = nuance(look.particle_b, pal, 0.12 + (1.0 - dayness) * 0.32)
+            for i in 0..w.drop_n {
+                let d = w.drops[i]
+                let wob = std.f32.sin(time * 0.9 + i.to_f32() * 1.3) * 16.0
+                let sway = std.f32.sin(time * 1.7 + i.to_f32() * 2.1)
+                let col = if i % 2u64 == 0u64 { col_a } else { col_b }
+                let a = drop_opacity(d) * (0.55 + 0.35 * dayness) * 0.86
+                rw_render.push_xform(mut c, d.x + wob, d.y, sway * 1.25, 1.0, 1.0)
+                rw_render.ellipse(mut c, 0.0, 0.0, d.size * 1.35, d.size * (0.48 + 0.30 * rw_core.absf(sway)), rw_core.rgba(col.r, col.g, col.b, a))
+                rw_render.pop(mut c)
+            }
+            draw_dust_and_beams(mut c, w, pal, time, 0.75)
+            draw_wind_lines(mut c, w, 1.0, 0.95, 1.0, 0.10 + 0.10 * dayness, time)
+        }
+        .Grove => {
+            let col_a = nuance(look.particle_a, pal, 0.06 + (1.0 - dayness) * 0.26)
+            let col_b = nuance(look.particle_b, pal, 0.08 + (1.0 - dayness) * 0.26)
+            let col_c = nuance(rw_core.mix(look.particle_a, look.deep_day, 0.30), pal, 0.10 + (1.0 - dayness) * 0.24)
+            for i in 0..w.drop_n {
+                let d = w.drops[i]
+                let sway = std.f32.sin(time * 0.7 + i.to_f32() * 1.1) * 14.0
+                let spin = std.f32.sin(time * 1.5 + i.to_f32() * 1.7)
+                let col = if i % 3u64 == 0u64 { col_a } else if i % 3u64 == 1u64 { col_b } else { col_c }
+                let rx = d.size * 1.55 * (0.55 + 0.45 * rw_core.absf(spin))
+                let ry = d.size * (0.55 + 0.34 * rw_core.absf(spin))
+                let a = drop_opacity(d) * (0.66 + 0.20 * dayness)
+                rw_render.push_xform(mut c, d.x + sway, d.y, spin * 1.45, 0.84, 0.84)
+                rw_render.ellipse(mut c, 0.0, 0.0, rx, ry, rw_core.rgba(col.r, col.g, col.b, a))
+                rw_render.line(mut c, -rx * 1.2, 0.0, rx * 0.45, 0.0, 0.9, rw_core.rgba(0.28, 0.10, 0.08, a * 0.50))
+                rw_render.pop(mut c)
+            }
+            draw_dust_and_beams(mut c, w, pal, time, 0.55)
+            draw_wind_lines(mut c, w, 1.0, 0.90, 0.78, 0.08 + 0.08 * dayness, time)
+        }
+        .Shore => {
+            let col_a = nuance(look.particle_a, pal, 0.06)
+            let col_b = nuance(look.particle_b, pal, 0.08)
+            for i in 0..w.drop_n {
+                let d = w.drops[i]
+                let x = d.x + std.f32.sin(time * 0.5 + i.to_f32() * 2.0) * 24.0
+                let y = d.y + std.f32.cos(time * 0.4 + i.to_f32() * 1.4) * 10.0
+                let twinkle = 0.45 + 0.55 * std.f32.sin(time * 2.1 + i.to_f32() * 1.8)
+                let col = if i % 2u64 == 0u64 { col_a } else { col_b }
+                let a = drop_opacity(d) * (0.24 + 0.50 * twinkle) * (0.75 + 0.25 * dayness)
+                rw_render.glow(mut c, x, y, 11.0, rw_core.rgba(col.r, col.g, col.b, a * 0.26))
+                rw_render.circle(mut c, x, y, d.size * 0.72, rw_core.rgba(col.r, col.g, col.b, a * 0.86))
+            }
+            draw_wind_lines(mut c, w, 0.86, 0.95, 1.0, 0.07 + 0.06 * dayness, time)
+        }
+        .Aurora => {
+            let col_a = nuance(look.particle_a, pal, 0.04 + (1.0 - dayness) * 0.12)
+            let col_b = nuance(look.particle_b, pal, 0.06 + (1.0 - dayness) * 0.16)
+            let glint = rw_core.rgb(0.62, 1.0, 0.80)
+            for i in 0..w.drop_n {
+                let d = w.drops[i]
+                let x = d.x + std.f32.sin(time * 0.8 + i.to_f32() * 1.2) * 14.0
+                let col = if i % 4u64 == 0u64 { col_b } else { col_a }
+                let a = drop_opacity(d) * (0.65 + 0.25 * dayness)
+                let rad = d.size * 0.82
+                if i % 9u64 == 0u64 {
+                    let spark = 0.55 + 0.45 * std.f32.sin(time * 1.7 + i.to_f32() * 2.3)
+                    rw_render.glow(mut c, x, d.y, rad * 6.2, rw_core.rgba(glint.r, glint.g, glint.b, a * 0.16 * spark))
+                    rw_render.circle(mut c, x, d.y, rad * 0.92, rw_core.rgba(0.86, 1.0, 0.94, a * spark))
+                } else {
+                    rw_render.circle(mut c, x, d.y, rad, rw_core.rgba(col.r, col.g, col.b, a))
+                }
+                if i % 5u64 == 0u64 {
+                    rw_render.glow(mut c, x, d.y, rad * 4.6, rw_core.rgba(col.r, col.g, col.b, a * 0.24))
+                }
+            }
+            draw_dust_and_beams(mut c, w, pal, time, 0.32)
+            draw_wind_lines(mut c, w, 0.86, 0.93, 1.0, 0.07 + 0.08 * dayness, time)
+        }
+        .City => {
+            if pal.rain > 0.0 {
+                let active = rw_core.clamp01(pal.rain) * w.drop_n.to_f32()
+                let count = active.to_u64()
+                for i in 0..count {
+                    let d = w.drops[i]
+                    rw_render.line(mut c, d.x, d.y, d.x - 2.0, d.y + d.len, 0.9, rw_core.rgba(0.722, 0.847, 0.941, drop_opacity(d) * pal.rain * 0.75))
+                }
+            }
+            draw_dust_and_beams(mut c, w, pal, time, 1.0)
+            if pal.is_day {
+                let day_alpha = pal.light * 0.5
+                if day_alpha >= 0.01 {
+                    draw_wind_lines(mut c, w, 1.0, 1.0, 1.0, day_alpha * 0.45, time)
+                }
+            }
+        }
+    }
+}
+
+// Ambient sky life: meadow butterflies by day, fireflies in every wild biome at night.
+pub fn draw_ambient_life(mut c: CmdBuf, pal: rw_content.Palette, biome: rw_content.Biome, presence: f32, time: f32) {
+    let p = rw_core.clamp01(presence)
+    let dayness = rw_core.clamp01((pal.ambient - 0.18) / 0.45)
+    let glow = 1.0 - rw_core.clamp01(pal.ambient * 1.08)
+    if biome == .Meadow && dayness > 0.06 {
+        let pink = rw_core.rgb(1.0, 0.62, 0.78)
+        let lilac = rw_core.rgb(0.78, 0.68, 1.0)
+        let butter = rw_core.rgb(1.0, 0.88, 0.52)
+        let body_col = rw_core.rgb(0.24, 0.18, 0.28)
+        for i in 0..7u64 {
+            let speed = 12.0 + rw_core.hash01(i * 13u64 + 5u64) * 14.0
+            let bx = ((rw_core.hash01(i * 7u64 + 3u64) * (SKY_W + 140.0) + time * speed) % (SKY_W + 140.0)) - 70.0
+            let by = SKY_H * (0.28 + rw_core.hash01(i * 11u64 + 5u64) * 0.32) + std.f32.sin(time * 1.2 + i.to_f32() * 1.9) * 24.0 + std.f32.cos(time * 0.7 + i.to_f32()) * 10.0
+            let flap = rw_core.absf(std.f32.sin(time * 8.0 + i.to_f32() * 1.3))
+            let col = if i % 3u64 == 0u64 { pink } else if i % 3u64 == 1u64 { lilac } else { butter }
+            let a = dayness * 0.82 * p
+            let spread = 2.4 + flap * 3.8
+            let wrx = 2.8 + flap * 1.4
+            let wry = 1.3 + flap * 1.6
+            rw_render.ellipse(mut c, bx - spread, by, wrx, wry, rw_core.rgba(col.r, col.g, col.b, a))
+            rw_render.ellipse(mut c, bx + spread, by, wrx, wry, rw_core.rgba(col.r, col.g, col.b, a))
+            rw_render.line(mut c, bx, by - 2.0, bx, by + 2.6, 1.4, rw_core.rgba(body_col.r, body_col.g, body_col.b, a * 0.85))
+        }
+    }
+    if biome != .City && glow > 0.04 {
+        let fire_col = if biome == .Meadow { rw_core.rgb(0.86, 1.0, 0.58) }
+            else if biome == .Grove { rw_core.rgb(1.0, 0.78, 0.42) }
+            else if biome == .Shore { rw_core.rgb(0.62, 0.95, 1.0) }
+            else { rw_core.rgb(0.62, 1.0, 0.78) }
+        let fire_col_b = rw_core.rgb(0.72, 0.62, 1.0)
+        for i in 0..18u64 {
+            let base_x = rw_core.hash01(i * 17u64 + 3u64) * SKY_W
+            let base_y = SKY_H * (0.26 + rw_core.hash01(i * 23u64 + 9u64) * 0.52)
+            let drift_x = std.f32.sin(time * 0.28 + i.to_f32() * 1.6) * 34.0 + std.f32.sin(time * 0.09 + i.to_f32() * 0.7) * 52.0
+            let raw = (base_x + drift_x) % (SKY_W + 60.0)
+            let wrapped = if raw < 0.0 { raw + SKY_W + 60.0 } else { raw }
+            let fx = wrapped - 30.0
+            let fy = base_y + std.f32.cos(time * 0.35 + i.to_f32() * 1.1) * 20.0 + std.f32.sin(time * 0.6 + i.to_f32() * 2.3) * 8.0
+            let pulse = 0.5 + 0.5 * std.f32.sin(time * (1.0 + rw_core.hash01(i * 3u64 + 1u64) * 1.4) + i.to_f32() * 2.1)
+            let a = glow * (0.24 + 0.56 * pulse) * p
+            let col = if biome == .Aurora && i % 3u64 == 0u64 { fire_col_b } else { fire_col }
+            rw_render.glow(mut c, fx, fy, 18.0 + pulse * 8.0, rw_core.rgba(col.r, col.g, col.b, 0.20 * a))
+            rw_render.circle(mut c, fx, fy, 1.8 + pulse * 0.9, rw_core.rgba(1.0, 1.0, 0.94, a))
+        }
+    }
+    let _ = look_unused(pal)
+}
+
+priv fn look_unused(pal: rw_content.Palette) -> f32 { pal.ambient }

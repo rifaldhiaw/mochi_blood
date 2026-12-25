@@ -1,0 +1,57 @@
+// owns: profile migration: legacy rain_world 62-word float layout (version 0) -> current v1 Profile
+// reads: rw_save.Profile
+// writes: returns a migrated Profile value
+// invariants: migration is total for any legacy word count; unknown versions pass through untouched
+namespace rw_save
+
+pub fn migrate_profile(move p: Profile) -> Profile {
+    if p.version == 0u32 { return from_legacy_words(p.legacy) }
+    p
+}
+
+// Legacy layout (old rw_spots.PROFILE_WORDS = 62):
+// 0 version(4), 1 record count, 2 has_nest, 3 discoveries,
+// 4..52 records (8 x 6: plat_x, plat_y, plat_w, biome, visits, slept),
+// 52..55 nest (plat_x, plat_y, plat_w, biome), 56 bond, 57 wish kept, 58 wish day,
+// 59 collect_a (creatures | snacks<<8), 60 collect_b (places | toys<<8), 61 tips bitmask.
+pub fn from_legacy_words(words: Vec<f32>) -> Profile {
+    let out = profile_default()
+    if words.len() < 62u64 { return out }
+    let a = words[59u64].to_u32()
+    let b = words[60u64].to_u32()
+    let tips = Vec.with_capacity<u32>(6u64)
+    let mask = words[61u64].to_u32()
+    for old_bit in 0..6u64 {
+        if (mask & (1u32 << old_bit.to_u32())) != 0u32 {
+            // old order: 0 move, 1 wish, 2 home, 3 journal, 4 travel, 5 goal
+            let idx: u32 = if old_bit == 4u64 { 5u32 } else if old_bit == 5u64 { 4u32 } else { old_bit.to_u32() }
+            tips.push(idx)
+        }
+    }
+    let nest_w = words[54u64]
+    Profile {
+        version: PROFILE_VERSION
+        seed: out.seed
+        places: b & 255u32
+        creatures: a & 255u32
+        snacks: (a >> 8u32) & 255u32
+        toys: (b >> 8u32) & 255u32
+        has_nest: nest_w > 1.0
+        nest_plat_x: words[52u64]
+        nest_plat_y: words[53u64]
+        nest_plat_w: nest_w
+        nest_biome: words[55u64].to_u32()
+        kept: words[57u64].to_u32()
+        wish_day: words[58u64].to_u64()
+        home_tier: 0u32
+        tips
+        sound_master: true
+        sound_ambience: true
+        sound_sfx: true
+        sound_music: true
+        ambience_vol: 1.0
+        sfx_vol: 1.0
+        music_vol: 0.7
+        legacy: []
+    }
+}

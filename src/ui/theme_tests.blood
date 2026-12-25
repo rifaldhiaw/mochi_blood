@@ -1,0 +1,17 @@
+// owns: checks for theme contrast and palette-driven accent
+// reads: rw_ui (theme), rw_content
+// writes: nothing
+// invariants: every biome and time of day keeps readable text contrast
+namespace rw_ui
+
+test "theme contrast holds across biomes and times of day" {
+    let biomes: [rw_content.Biome; 5] = [.City, .Meadow, .Grove, .Shore, .Aurora]
+    for b in biomes {
+        let times: [f32; 5] = [0.05, 0.3, 0.5, 0.7, 0.9]
+        for p in times {
+            let t = theme_for(rw_content.palette_at_biome(p, b))
+            assert theme_contrast_ok(t)
+            assert t.ink.a == 1.0 && t.plate.a > 0.5
+        }
+    }
+}

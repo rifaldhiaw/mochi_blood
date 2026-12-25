@@ -1,0 +1,38 @@
+// owns: pure checks for Mochi's body physics: landing, jumping, double jump, running, walking on the home chunk
+// reads: rw_player, rw_world
+// writes: nothing
+// invariants: player always rests on a platform top after settling; one press = one jump
+namespace rw_player
+
+test "player lands on the home platform and jumps with a fresh press" {
+    let world = rw_world.world_new(42u64)
+    let _ = rw_world.world_update(mut world, 80.0)
+    let p = player_new(80.0, 300.0)
+    let dt: f32 = 1.0 / 60.0
+    for _ in 0..120u64 {
+        let _ = update(mut p, dt, 0.0, false, false, world, ai_none())
+    }
+    assert p.on_ground
+    assert rw_core.absf(p.y + HITBOX_HALF - 450.0) < 0.6
+    let out = update(mut p, dt, 0.0, true, true, world, ai_none())
+    assert out.jumped && !p.on_ground && p.vy < 0.0
+    let _ = update(mut p, dt, 0.0, false, true, world, ai_none())
+    let out2 = update(mut p, dt, 0.0, true, true, world, ai_none())
+    assert out2.double_jumped
+}
+
+test "walking right moves across the home platform and stops at air" {
+    let world = rw_world.world_new(42u64)
+    let _ = rw_world.world_update(mut world, 80.0)
+    let p = player_new(80.0, 420.0)
+    let dt: f32 = 1.0 / 60.0
+    for _ in 0..60u64 {
+        let _ = update(mut p, dt, 0.0, false, false, world, ai_none())
+    }
+    let x0 = p.x
+    for _ in 0..40u64 {
+        let _ = update(mut p, dt, 1.0, false, false, world, ai_none())
+    }
+    assert p.x > x0 + 60.0
+    assert p.facing == 1.0
+}

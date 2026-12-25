@@ -1,0 +1,57 @@
+// owns: checks for mood flags, eased pose weights and gaze-driven curiosity
+// reads: rw_pet (mood, needs, state), rw_content
+// writes: nothing
+// invariants: tells switch at once, weights ease, sleeping always wins
+namespace rw_pet
+
+test "mood flags follow needs and states" {
+    let pet = pet_new()
+    need_add(mut pet, .Energy, -0.8)
+    let m = compute_mood_params(pet, 0.0)
+    assert m.is_dozy
+    pet.state = .Explore
+    let m2 = compute_mood_params(pet, 0.0)
+    assert m2.is_curious && m2.is_dozy
+    pet.state = .Idle
+    need_add(mut pet, .Boredom, 1.2)
+    let m3 = compute_mood_params(pet, 0.0)
+    assert m3.is_bored
+    pet.rest_happy_triggered = true
+    let m4 = compute_mood_params(pet, 0.0)
+    assert m4.is_cosy
+}
+
+test "mood eases continuous pose weights while tells switch at once" {
+    let pet = pet_new()
+    let m = compute_mood_params(pet, 0.0)
+    assert m.looking_forward == 0.0
+    let play_pet = pet_new()
+    play_pet.state = .Play
+    let playing = compute_mood_params(play_pet, 0.0)
+    let eased = ease_mood(m, playing, 1.0 / 60.0)
+    assert eased.lean_multiplier > 1.0 && eased.lean_multiplier < playing.lean_multiplier
+    assert eased.is_focused == playing.is_focused
+    pet.is_smiling = true
+    let target = compute_mood_params(pet, 0.0)
+    assert target.is_smiling && target.looking_forward == 0.0
+    pet.bad_mood_intensity = 0.8
+    assert !compute_mood_params(pet, 0.0).is_smiling
+    pet.state = .Sleep
+    let sleeping = compute_mood_params(pet, 0.0)
+    assert ease_mood(eased, sleeping, 1.0 / 60.0).is_sleeping
+}
+
+test "calm scenery stays a calm glance while play sights spark curiosity" {
+    let pet = pet_new()
+    pet.gaze.cue = GazeCue { kind: .Warm, x: 80.0, y: 0.0 }
+    pet.gaze.hold = 1.0
+    let warm = compute_mood_params(pet, 0.0)
+    assert !warm.is_curious && warm.looking_offset < 1.2
+    pet.gaze.cue = GazeCue { kind: .Toy, x: 80.0, y: 0.0 }
+    pet.gaze.hold = 1.0
+    let toy = compute_mood_params(pet, 0.0)
+    assert toy.is_curious && toy.looking_offset > 1.2
+    assert mood_word(pet) == "Content"
+    pet.state = .Sleep
+    assert mood_word(pet) == "Sleepy"
+}

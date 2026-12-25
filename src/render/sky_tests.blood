@@ -1,0 +1,29 @@
+// owns: sky/backdrop draw checks: emits commands within budget for every biome and thins near edges
+// reads: rw_render (sky), rw_content, rw_player
+// writes: nothing
+// invariants: no biome emits nothing; presence reduces details
+namespace rw_render
+
+test "every biome draws a sky backdrop into the buffer" {
+    let c = cmd_new(65536u64)
+    let cam = rw_player.camera_new(0.0, 300.0)
+    let biomes: [rw_content.Biome; 5] = [.City, .Meadow, .Grove, .Shore, .Aurora]
+    for b in biomes {
+        cmd_clear(mut c)
+        let pal = rw_content.palette_at_biome(0.5, b)
+        draw_sky(mut c, pal, b, 1.0, cam, 1.0)
+        assert cmd_count(c) > 8u64 && !cmd_full(c)
+        assert cmd_byte_len(c) < 32768u64
+    }
+    cmd_clear(mut c)
+    let pal = rw_content.palette_at_biome(0.3, .City)
+    draw_sky(mut c, pal, .City, 0.05, cam, 1.0)
+    let thin = cmd_count(c)
+    cmd_clear(mut c)
+    draw_sky(mut c, pal, .City, 1.0, cam, 1.0)
+    assert thin < cmd_count(c)
+    cmd_clear(mut c)
+    let cam2 = rw_player.camera_new(2000.0, 300.0)
+    draw_ridge_crest(mut c, pal, 2080.0, cam2)
+    assert cmd_count(c) > 0u64
+}

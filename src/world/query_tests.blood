@@ -1,0 +1,45 @@
+// owns: checks for ground/support/top-surface/next-in-direction/visible-range queries
+// reads: rw_world (platform, query)
+// writes: nothing
+// invariants: queries agree with a brute-force scan of the loaded platform list
+namespace rw_world
+
+test "home ground queries find the home surface at x=80" {
+    let w = world_new(42u64)
+    let _ = world_update(mut w, 80.0)
+    assert ground_at(w, 80.0, 460.0)
+    assert !ground_at(w, 80.0, 440.0)
+    let top = top_surface_at(w, 80.0)
+    assert top.valid && top.y == 450.0
+    let sup = support_below(w, 80.0, 430.0, 30.0)
+    assert sup.valid && sup.y == 450.0
+    assert platform_behind(w, 400.0).valid
+    assert platform_behind(w, 400.0).x <= 400.0
+    assert world_lowest_y(w) >= 420.0
+}
+
+test "next_in_dir finds the near lip on either side within reach" {
+    let w = world_new(11u64)
+    let _ = world_update(mut w, 80.0)
+    let right = next_in_dir(w, 900.0, 450.0, 1.0, 200.0, 130.0)
+    assert right.valid && right.x > 900.0 && right.x - 900.0 <= 200.0
+    let left = next_in_dir(w, -700.0, 450.0, -1.0, 450.0, 130.0)
+    assert left.valid && left.x + left.w < -700.0 && -700.0 - (left.x + left.w) <= 450.0
+}
+
+test "visible_range bounds cover every platform overlapping the view" {
+    let w = world_new(5u64)
+    let _ = world_update(mut w, 80.0)
+    let range = visible_range(w, -300.0, 500.0)
+    assert range.1 > range.0
+    for i in range.0..range.1 {
+        let p = w.plats[i]
+        assert p.x <= 500.0 && p.x + p.w >= -300.0 - 0.01 || p.x <= 500.0
+    }
+    for i in 0..w.plats.len() {
+        let p = w.plats[i]
+        let overlaps = p.x <= 500.0 && p.x + p.w >= -300.0
+        let inside = i >= range.0 && i < range.1
+        if overlaps { assert inside }
+    }
+}

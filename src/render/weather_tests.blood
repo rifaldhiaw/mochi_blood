@@ -1,0 +1,21 @@
+// owns: checks for weather particle pools, determinism and biome retuning
+// reads: rw_render (weather), rw_content
+// writes: nothing
+// invariants: particles never exceed pool capacity and stay inside the view bounds after updates
+namespace rw_render
+
+test "weather retunes per biome and stays within pool capacity" {
+    let w = weather_new()
+    assert !w.initialized
+    weather_retune(mut w, .City, 960.0, 600.0)
+    assert w.initialized && w.biome == rw_content.Biome.City
+    assert w.drop_n > 40u64 && w.drop_n <= MAX_DROPS
+    assert w.mote_n <= MAX_MOTES && w.wind_n <= MAX_WINDS
+    let pal = rw_content.palette_at_biome(0.5, .City)
+    for _ in 0..120u64 {
+        weather_update(mut w, 1.0 / 60.0, pal, 960.0, 600.0, 1.0)
+    }
+    assert w.drop_n <= MAX_DROPS && w.mote_n <= MAX_MOTES
+    weather_retune(mut w, .Aurora, 960.0, 600.0)
+    assert w.biome == rw_content.Biome.Aurora && w.drop_n == 92u64
+}

@@ -1,0 +1,42 @@
+// owns: pure checks for item placement, pickup rules and item physics
+// reads: rw_content (items, items_sim), rw_world
+// writes: nothing
+// invariants: placement respects capacities; falling items rest on the first surface below
+namespace rw_content
+
+test "items start with eight moths and place within capacity" {
+    let items = items_new(100.0, 300.0)
+    assert items.moths.len() == 8u64
+    assert item_from_row(3u64) == ItemKind.Feather
+    assert item_from_row(5u64) == ItemKind.Treat
+    let ok = place_item(mut items, .Ball, 10.0, 380.0, 450.0)
+    assert ok && items.balls.len() == 1u64
+    assert items.placed is .Some(k) && k == ItemKind.Ball
+    for _ in 0..6u64 { let _ = place_item(mut items, .Ball, 10.0, 380.0, 450.0) }
+    assert items.balls.len() == CAP_BALLS
+}
+
+test "placed fire and lantern sit on the surface while berries fall to it" {
+    let items = items_empty()
+    let _ = place_item(mut items, .Fire, 50.0, 200.0, 450.0)
+    assert items.fires[0u64].y == 450.0
+    items.berries.push(berry_new(0.0, -50.0))
+    let platforms: Vec<rw_world.Platform> = [rw_world.platform_new(-500.0, 100.0, 1000.0, .City)]
+    let p = rw_player.player_new(900.0, 100.0)
+    for _ in 0..120u64 {
+        items.berries[0u64].life = 5.0
+        update_berries(mut items.berries, 1.0 / 60.0, platforms.view_of(), 100.0)
+    }
+    assert items.berries[0u64].on_ground
+    assert items.berries[0u64].y == 94.0
+    let _ = p
+}
+
+test "walking over a placed berry collects it once" {
+    let items = items_empty()
+    let _ = place_item(mut items, .Berry, 100.0, 440.0, 450.0)
+    let got = collect_pickups(mut items, 100.0, 440.0)
+    assert got.n == 1u64 && got.items[0u64] == Pickup.Berry
+    let again = collect_pickups(mut items, 100.0, 440.0)
+    assert again.n == 0u64
+}

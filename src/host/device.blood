@@ -1,0 +1,46 @@
+// owns: host device flags: touch mode, reduced motion, local wall-clock progress, view rectangle
+// reads: host push_input events (set view/motion/local time)
+// writes: Device passed `mut`
+// invariants: view rect is always > 1x1; local progress is clamped 0..1
+namespace rw_host
+
+@derive(Copy)
+pub struct Device {
+    touch_mode: bool
+    reduced_motion: bool
+    local_progress: f32
+    view_x: f32
+    view_y: f32
+    view_w: f32
+    view_h: f32
+}
+
+pub fn device_new() -> Device {
+    Device {
+        touch_mode: false
+        reduced_motion: false
+        local_progress: -1.0
+        view_x: 0.0
+        view_y: 0.0
+        view_w: 960.0
+        view_h: 600.0
+    }
+}
+
+pub fn device_set_view(mut d: Device, vx: f32, vy: f32, vw: f32, vh: f32, touch: bool) {
+    if vw > 1.0 && vh > 1.0 {
+        d.view_x = vx
+        d.view_y = vy
+        d.view_w = vw
+        d.view_h = vh
+    }
+    d.touch_mode = touch
+}
+
+priv fn device_set_motion(mut d: Device, reduced: bool) {
+    d.reduced_motion = reduced
+}
+
+priv fn device_set_local_time(mut d: Device, progress: f32) {
+    d.local_progress = rw_core.clamp01(progress)
+}

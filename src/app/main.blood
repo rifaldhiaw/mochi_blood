@@ -1,0 +1,92 @@
+// owns: wasm @export entry points: thin adapters to host/abi and app/step (open/close, view, input, frame, profile, audio, state hash)
+// reads: rw_app.Game box handle (std.hot), rw_host input/device, rw_save profile, rw_audio outbox, rw_render frame
+// writes: Game state through the box handle; draw/profile/audio output slices
+// invariants: every export takes the box, defers putting it back, and never traps on a bad handle
+namespace rw_app
+
+@export("open_game")
+pub fn open_game(w: f32, h: f32) -> u64 {
+    let _ = w
+    let _ = h
+    std.hot.box_new<Game>(new_game())
+}
+
+@export("close_game")
+pub fn close_game(handle: u64) -> bool {
+    std.hot.try_box_drop<Game>(handle)
+}
+
+@export("set_view")
+pub fn set_view(handle: u64, vx: f32, vy: f32, vw: f32, vh: f32, touch: u32) -> bool {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return false }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    rw_host.device_set_view(mut g.device, vx, vy, vw, vh, touch != 0u32)
+    true
+}
+
+@export("push_input")
+pub fn push_input(handle: u64, kind: u32, a: u32, b: u32, x: f32, y: f32) -> bool {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return false }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    if rw_host.input_kind_from_code(kind) is .Some(k) {
+        rw_host.input_push(mut g.input, k, a, b, x, y)
+    } else {
+        false
+    }
+}
+
+@export("frame")
+pub fn frame(handle: u64, dt: f32, mut out: [u8]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    rw_app.frame_step(mut g, dt)
+    rw_render.draw_frame(mut g, mut out).to_u32()
+}
+
+@export("profile_save")
+pub fn profile_save(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    let p = make_profile(g)
+    let text = rw_save.profile_encode(p)
+    let n = text.len()
+    if n > out.len() { return 0u32 }
+    for i in 0..n { out[i] = text.byte(i) }
+    n.to_u32()
+}
+
+@export("profile_load")
+pub fn profile_load(handle: u64, data: [u8]) -> bool {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return false }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    load_profile_bytes(mut g, data)
+}
+
+@export("audio_state")
+pub fn audio_state(handle: u64) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    rw_audio.audio_bits(g.audio)
+}
+
+@export("audio_scene")
+pub fn audio_scene(handle: u64) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    let biome = rw_content.biome_at_x(g.player.x)
+    rw_audio.audio_scene_bits(biome, clock_period(g.clock), g.flow.watch)
+}
+
+@export("take_audio")
+pub fn take_audio(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    rw_audio.take_packed(mut g.audio, mut out).to_u32()
+}
+
+@export("state_hash")
+pub fn state_hash(handle: u64) -> u64 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0u64 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    rw_app.state_digest(g)
+}

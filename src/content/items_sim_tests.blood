@@ -1,0 +1,47 @@
+// owns: checks for item simulation: balls bounce and settle, feathers drift to the ground, forage spawns only on platforms
+// reads: rw_content (items, items_sim), rw_world, rw_player
+// writes: nothing
+// invariants: simulated items stay finite and within their pools
+namespace rw_content
+
+test "ball bounces and settles on a platform" {
+    let items = items_empty()
+    items.balls.push(ball_new(0.0, 0.0))
+    let platforms: [rw_world.Platform; 1] = [rw_world.platform_new(-500.0, 120.0, 1000.0, .City)]
+    let p = rw_player.player_new(900.0, 100.0)
+    let cues = cues_empty()
+    for _ in 0..300u64 {
+        let c = update_balls(mut items.balls, p, 1.0 / 60.0, platforms, 120.0, mut cues)
+        let _ = c
+    }
+    assert items.balls[0u64].on_ground
+    assert rw_core.absf(items.balls[0u64].y - 110.0) < 1.0
+}
+
+test "feathers drift down and rest on the surface" {
+    let items = items_empty()
+    items.feathers.push(feather_new(0.0, 0.0))
+    let platforms: [rw_world.Platform; 1] = [rw_world.platform_new(-500.0, 120.0, 1000.0, .Meadow)]
+    for _ in 0..400u64 {
+        update_feathers(mut items.feathers, 1.0 / 60.0, platforms, 120.0)
+    }
+    assert items.feathers[0u64].on_ground
+    assert items.feathers[0u64].y <= 116.0
+}
+
+test "forage and leaf piles spawn on nearby platforms and stay capped" {
+    let items = items_new(200.0, 420.0)
+    let platforms: [rw_world.Platform; 1] = [rw_world.platform_new(-100.0, 450.0, 900.0, .Grove)]
+    let p = rw_player.player_new(200.0, 420.0)
+    let cues = cues_empty()
+    let _ = cues
+    for _ in 0..600u64 {
+        items.forage_timer = 0.0
+        items.pile_timer = 0.0
+        let c = update_items(mut items, p, 1.0 / 60.0, 1.0, platforms, 450.0, .Grove)
+        let _ = c
+    }
+    assert items.forage.len() <= CAP_FORAGE && items.forage.len() > 0u64
+    assert items.piles.len() <= CAP_PILES
+    assert items.moths.len() == CAP_MOTHS
+}

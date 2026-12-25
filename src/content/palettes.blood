@@ -1,0 +1,303 @@
+// owns: time-of-day palettes (stops per channel), per-biome palette blending, Period enum
+// reads: rw_content biomes look tables, rw_core.math
+// writes: nothing (pure functions)
+// invariants: progress is clamped 0..1; blend(0)=a, blend(1)=b; night is dark and starlit
+namespace rw_content
+
+pub struct Palette {
+    progress: f32
+    sky: rw_core.Color
+    sky_top: rw_core.Color
+    tint: rw_core.Color
+    ambient: f32
+    light: f32
+    window: f32
+    rain: f32
+    dust: f32
+    star: f32
+    haze: f32
+    accent: rw_core.Color
+    is_day: bool
+    sun_x: f32
+    sun_y: f32
+    biome: Biome
+    terrain: rw_core.Color
+    deep: rw_core.Color
+}
+
+@derive(Copy, Eq)
+pub enum Period { Dawn, Day, Afternoon, Dusk, Night }
+
+pub fn period_of(progress: f32) -> Period {
+    let p = rw_core.clamp01(progress)
+    if p < 0.22 || p >= 0.84 { .Night }
+    else if p < 0.36 { .Dawn }
+    else if p < 0.54 { .Day }
+    else if p < 0.68 { .Afternoon }
+    else { .Dusk }
+}
+
+pub fn period_index(p: Period) -> u64 {
+    match p {
+        .Dawn => 0u64
+        .Day => 1u64
+        .Afternoon => 2u64
+        .Dusk => 3u64
+        .Night => 4u64
+    }
+}
+
+pub fn is_night(p: Period) -> bool { p is .Night }
+
+@derive(Copy)
+struct CStop { at: f32, r: f32, g: f32, b: f32 }
+
+@derive(Copy)
+struct DStop { at: f32, v: f32 }
+
+const SKY_STOPS: [CStop; 11] = [
+    CStop { at: 0.00, r: 0.105882, g: 0.070588, b: 0.188235 },
+    CStop { at: 0.12, r: 0.149020, g: 0.086275, b: 0.250980 },
+    CStop { at: 0.20, r: 0.549020, g: 0.227451, b: 0.313725 },
+    CStop { at: 0.28, r: 0.878431, g: 0.470588, b: 0.250980 },
+    CStop { at: 0.38, r: 0.611765, g: 0.819608, b: 0.909804 },
+    CStop { at: 0.50, r: 0.321569, g: 0.745098, b: 1.000000 },
+    CStop { at: 0.62, r: 0.611765, g: 0.819608, b: 0.909804 },
+    CStop { at: 0.72, r: 0.870588, g: 0.415686, b: 0.156863 },
+    CStop { at: 0.80, r: 0.666667, g: 0.298039, b: 0.407843 },
+    CStop { at: 0.88, r: 0.105882, g: 0.070588, b: 0.188235 },
+    CStop { at: 1.00, r: 0.105882, g: 0.070588, b: 0.188235 },
+]
+const SKY_TOP_STOPS: [CStop; 9] = [
+    CStop { at: 0.00, r: 0.035, g: 0.048, b: 0.145 },
+    CStop { at: 0.20, r: 0.218, g: 0.195, b: 0.438 },
+    CStop { at: 0.28, r: 0.554, g: 0.513, b: 0.818 },
+    CStop { at: 0.38, r: 0.206, g: 0.459, b: 0.788 },
+    CStop { at: 0.50, r: 0.106, g: 0.393, b: 0.721 },
+    CStop { at: 0.62, r: 0.301, g: 0.491, b: 0.804 },
+    CStop { at: 0.72, r: 0.434, g: 0.327, b: 0.646 },
+    CStop { at: 0.80, r: 0.138, g: 0.110, b: 0.325 },
+    CStop { at: 1.00, r: 0.035, g: 0.048, b: 0.145 },
+]
+const TINT_STOPS: [CStop; 10] = [
+    CStop { at: 0.00, r: 0.047059, g: 0.031373, b: 0.094118 },
+    CStop { at: 0.17, r: 0.352941, g: 0.094118, b: 0.156863 },
+    CStop { at: 0.24, r: 0.627451, g: 0.282353, b: 0.125490 },
+    CStop { at: 0.38, r: 0.439216, g: 0.521569, b: 0.600000 },
+    CStop { at: 0.50, r: 0.239216, g: 0.352941, b: 0.427451 },
+    CStop { at: 0.62, r: 0.600000, g: 0.478431, b: 0.360784 },
+    CStop { at: 0.69, r: 0.721569, g: 0.313725, b: 0.062745 },
+    CStop { at: 0.76, r: 0.470588, g: 0.250980, b: 0.313725 },
+    CStop { at: 0.82, r: 0.156863, g: 0.094118, b: 0.219608 },
+    CStop { at: 1.00, r: 0.047059, g: 0.031373, b: 0.094118 },
+]
+const ACCENT_STOPS: [CStop; 7] = [
+    CStop { at: 0.00, r: 0.607843, g: 0.427451, b: 1.000000 },
+    CStop { at: 0.18, r: 1.000000, g: 0.552941, b: 0.631373 },
+    CStop { at: 0.25, r: 1.000000, g: 0.701961, b: 0.278431 },
+    CStop { at: 0.50, r: 0.000000, g: 0.721569, b: 1.000000 },
+    CStop { at: 0.70, r: 1.000000, g: 0.556863, b: 0.235294 },
+    CStop { at: 0.82, r: 0.647059, g: 0.364706, b: 1.000000 },
+    CStop { at: 1.00, r: 0.607843, g: 0.427451, b: 1.000000 },
+]
+const AMBIENT_STOPS: [DStop; 11] = [
+    DStop { at: 0.00, v: 0.12 }, DStop { at: 0.14, v: 0.20 }, DStop { at: 0.22, v: 0.55 },
+    DStop { at: 0.33, v: 0.92 }, DStop { at: 0.46, v: 0.92 }, DStop { at: 0.60, v: 0.92 },
+    DStop { at: 0.68, v: 0.88 }, DStop { at: 0.76, v: 0.50 }, DStop { at: 0.84, v: 0.18 },
+    DStop { at: 0.92, v: 0.12 }, DStop { at: 1.00, v: 0.12 },
+]
+const LIGHT_STOPS: [DStop; 8] = [
+    DStop { at: 0.00, v: 0.75 }, DStop { at: 0.18, v: 0.85 }, DStop { at: 0.24, v: 1.00 },
+    DStop { at: 0.65, v: 1.00 }, DStop { at: 0.73, v: 0.80 }, DStop { at: 0.78, v: 0.30 },
+    DStop { at: 0.85, v: 0.70 }, DStop { at: 1.00, v: 0.75 },
+]
+const WINDOW_STOPS: [DStop; 6] = [
+    DStop { at: 0.00, v: 1.0 }, DStop { at: 0.24, v: 1.0 }, DStop { at: 0.33, v: 0.0 },
+    DStop { at: 0.68, v: 0.0 }, DStop { at: 0.76, v: 1.0 }, DStop { at: 1.00, v: 1.0 },
+]
+const RAIN_STOPS: [DStop; 7] = [
+    DStop { at: 0.00, v: 0.75 }, DStop { at: 0.20, v: 0.75 }, DStop { at: 0.28, v: 0.0 },
+    DStop { at: 0.65, v: 0.0 }, DStop { at: 0.74, v: 0.40 }, DStop { at: 0.86, v: 0.80 },
+    DStop { at: 1.00, v: 0.80 },
+]
+const DUST_STOPS: [DStop; 6] = [
+    DStop { at: 0.00, v: 0.0 }, DStop { at: 0.42, v: 0.0 }, DStop { at: 0.52, v: 0.9 },
+    DStop { at: 0.64, v: 0.9 }, DStop { at: 0.72, v: 0.0 }, DStop { at: 1.00, v: 0.0 },
+]
+const STAR_STOPS: [DStop; 6] = [
+    DStop { at: 0.00, v: 1.0 }, DStop { at: 0.20, v: 1.0 }, DStop { at: 0.28, v: 0.0 },
+    DStop { at: 0.72, v: 0.0 }, DStop { at: 0.80, v: 1.0 }, DStop { at: 1.00, v: 1.0 },
+]
+const HAZE_STOPS: [DStop; 6] = [
+    DStop { at: 0.00, v: 0.0 }, DStop { at: 0.50, v: 0.0 }, DStop { at: 0.62, v: 0.4 },
+    DStop { at: 0.72, v: 1.0 }, DStop { at: 0.80, v: 0.0 }, DStop { at: 1.00, v: 0.0 },
+]
+
+priv fn sample_color(p: f32, stops: [CStop]) -> rw_core.Color {
+    let n = stops.len()
+    if n == 0u64 { return rw_core.rgb(0.0, 0.0, 0.0) }
+    if p <= stops[0u64].at {
+        let s = stops[0u64]
+        return rw_core.rgb(s.r, s.g, s.b)
+    }
+    let last = n - 1u64
+    if p >= stops[last].at {
+        let s = stops[last]
+        return rw_core.rgb(s.r, s.g, s.b)
+    }
+    for i in 0..last {
+        let a = stops[i]
+        let b = stops[i + 1u64]
+        if p >= a.at && p <= b.at {
+            let span = b.at - a.at
+            let t = if span > 0.0 { rw_core.clamp01((p - a.at) / span) } else { 1.0 }
+            return rw_core.rgb(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t)
+        }
+    }
+    let s = stops[last]
+    rw_core.rgb(s.r, s.g, s.b)
+}
+
+priv fn sample_scalar(p: f32, stops: [DStop]) -> f32 {
+    let n = stops.len()
+    if n == 0u64 { return 0.0 }
+    if p <= stops[0u64].at { return stops[0u64].v }
+    let last = n - 1u64
+    if p >= stops[last].at { return stops[last].v }
+    for i in 0..last {
+        let a = stops[i]
+        let b = stops[i + 1u64]
+        if p >= a.at && p <= b.at {
+            let span = b.at - a.at
+            let t = if span > 0.0 { rw_core.clamp01((p - a.at) / span) } else { 1.0 }
+            return a.v + (b.v - a.v) * t
+        }
+    }
+    stops[last].v
+}
+
+priv fn day_phase(p: f32) -> (bool, f32, f32) {
+    let day = p >= 0.22 && p < 0.80
+    let x = if day {
+        (p - 0.22) / 0.58
+    } else if p >= 0.80 {
+        (p - 0.80) / 0.42
+    } else {
+        (p + 0.20) / 0.42
+    }
+    (day, x, 0.96 - std.f32.sin(x * rw_core.PI) * 0.46)
+}
+
+pub fn palette_at(progress: f32) -> Palette {
+    let p = rw_core.clamp01(progress)
+    let phase = day_phase(p)
+    let look = look_for(.City)
+    Palette {
+        progress: p
+        sky: sample_color(p, SKY_STOPS)
+        sky_top: sample_color(p, SKY_TOP_STOPS)
+        tint: sample_color(p, TINT_STOPS)
+        ambient: sample_scalar(p, AMBIENT_STOPS)
+        light: sample_scalar(p, LIGHT_STOPS)
+        window: sample_scalar(p, WINDOW_STOPS)
+        rain: sample_scalar(p, RAIN_STOPS)
+        dust: sample_scalar(p, DUST_STOPS)
+        star: sample_scalar(p, STAR_STOPS)
+        haze: sample_scalar(p, HAZE_STOPS)
+        accent: sample_color(p, ACCENT_STOPS)
+        is_day: phase.0
+        sun_x: phase.1
+        sun_y: phase.2
+        biome: .City
+        terrain: look.terrain_day
+        deep: look.deep_day
+    }
+}
+
+priv fn cycle_color(p: f32, night: rw_core.Color, dawn: rw_core.Color, day: rw_core.Color, dusk: rw_core.Color) -> rw_core.Color {
+    let stops: [CStop; 8] = [
+        CStop { at: 0.00, r: night.r, g: night.g, b: night.b },
+        CStop { at: 0.19, r: night.r, g: night.g, b: night.b },
+        CStop { at: 0.27, r: dawn.r, g: dawn.g, b: dawn.b },
+        CStop { at: 0.36, r: day.r, g: day.g, b: day.b },
+        CStop { at: 0.62, r: day.r, g: day.g, b: day.b },
+        CStop { at: 0.73, r: dusk.r, g: dusk.g, b: dusk.b },
+        CStop { at: 0.82, r: night.r, g: night.g, b: night.b },
+        CStop { at: 1.00, r: night.r, g: night.g, b: night.b },
+    ]
+    sample_color(p, stops)
+}
+
+pub fn palette_at_biome(progress: f32, biome: Biome) -> Palette {
+    let b = biome
+    if b is .City { return palette_at(progress) }
+    let look = look_for(b)
+    let p = rw_core.clamp01(progress)
+    let sky = cycle_color(p, look.night_bottom, look.dawn_bottom, look.day_bottom, look.dusk_bottom)
+    let sky_top = cycle_color(p, look.night_top, look.dawn_top, look.day_top, look.dusk_top)
+    let accent_dawn = rw_core.mix(look.accent_night, look.accent_day, 0.55)
+    let accent = cycle_color(p, look.accent_night, accent_dawn, look.accent_day, look.accent_dusk)
+    let terrain_dawn = rw_core.mix(look.terrain_night, look.terrain_day, 0.5)
+    let terrain_dusk = rw_core.mix(look.terrain_day, look.accent_dusk, 0.22)
+    let terrain = cycle_color(p, look.terrain_night, terrain_dawn, look.terrain_day, terrain_dusk)
+    let deep_dawn = rw_core.mix(look.deep_night, look.deep_day, 0.5)
+    let deep = cycle_color(p, look.deep_night, deep_dawn, look.deep_day, look.deep_day)
+    let tint = rw_core.mix(sky_top, look.deep_night, 0.55)
+    let ambient = sample_scalar(p, AMBIENT_STOPS)
+    let light = sample_scalar(p, LIGHT_STOPS)
+    let phase = day_phase(p)
+    let day_motes = rw_core.clamp01((light - 0.30) / 0.65)
+    let dust = match b {
+        .Meadow => day_motes * 0.80
+        .Grove => day_motes * 0.55
+        .Shore => day_motes * 0.22
+        .Aurora => day_motes * 0.20
+        .City => day_motes * 0.20
+    }
+    let star_base = sample_scalar(p, STAR_STOPS) * look.star_boost
+    let star_extra = rw_core.clamp01((look.star_boost - 1.0) * 2.5) * (1.0 - light) * 0.45
+    Palette {
+        progress: p
+        sky
+        sky_top
+        tint
+        ambient
+        light
+        window: if b is .City { sample_scalar(p, WINDOW_STOPS) } else { 0.0 }
+        rain: if b is .City { sample_scalar(p, RAIN_STOPS) } else { 0.0 }
+        dust
+        star: rw_core.clamp01(star_base + star_extra)
+        haze: sample_scalar(p, HAZE_STOPS) * 0.75
+        accent
+        is_day: phase.0
+        sun_x: phase.1
+        sun_y: phase.2
+        biome: b
+        terrain
+        deep
+    }
+}
+
+pub fn blend_palette(a: Palette, b: Palette, t_in: f32) -> Palette {
+    let t = rw_core.clamp01(t_in)
+    Palette {
+        progress: a.progress
+        sky: rw_core.mix(a.sky, b.sky, t)
+        sky_top: rw_core.mix(a.sky_top, b.sky_top, t)
+        tint: rw_core.mix(a.tint, b.tint, t)
+        ambient: rw_core.lerpf(a.ambient, b.ambient, t)
+        light: rw_core.lerpf(a.light, b.light, t)
+        window: rw_core.lerpf(a.window, b.window, t)
+        rain: rw_core.lerpf(a.rain, b.rain, t)
+        dust: rw_core.lerpf(a.dust, b.dust, t)
+        star: rw_core.lerpf(a.star, b.star, t)
+        haze: rw_core.lerpf(a.haze, b.haze, t)
+        accent: rw_core.mix(a.accent, b.accent, t)
+        is_day: if t < 0.5 { a.is_day } else { b.is_day }
+        sun_x: rw_core.lerpf(a.sun_x, b.sun_x, t)
+        sun_y: rw_core.lerpf(a.sun_y, b.sun_y, t)
+        biome: if t < 0.5 { a.biome } else { b.biome }
+        terrain: rw_core.mix(a.terrain, b.terrain, t)
+        deep: rw_core.mix(a.deep, b.deep, t)
+    }
+}

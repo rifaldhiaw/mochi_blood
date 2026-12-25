@@ -1,0 +1,30 @@
+// owns: pure checks for the keepsake book (firsts counted once, masks, unread ping)
+// reads: rw_save (collect), rw_content
+// writes: nothing
+// invariants: repeating a first never bumps counts or the unread ping
+namespace rw_save
+
+test "each collect category counts firsts once and totals add up" {
+    let c = collect_new()
+    assert total_count(c) == 0u64
+    assert note_place(mut c, .Den)
+    assert !note_place(mut c, .Den)
+    assert note_place(mut c, .Warm)
+    assert note_creature(mut c, .Pigeon)
+    assert note_snack(mut c, .City)
+    assert note_item(mut c, .Lantern)
+    assert !note_item(mut c, .Lantern)
+    assert count_of(c, .Places) == 2u64
+    assert count_of(c, .Creatures) == 1u64
+    assert count_of(c, .Snacks) == 1u64
+    assert count_of(c, .Toys) == 1u64
+    assert total_count(c) == 5u64
+    assert has_new(c) && flash_of(c) > 0.0
+    clear_new(mut c)
+    assert !has_new(c)
+    tick_collect(mut c, 5.0)
+    assert flash_of(c) == 0.0
+    let back = collect_from_masks(c.places, c.creatures, c.snacks, c.toys)
+    assert count_of(back, .Places) == 2u64 && count_of(back, .Toys) == 1u64
+    assert total_count(back) == 5u64
+}

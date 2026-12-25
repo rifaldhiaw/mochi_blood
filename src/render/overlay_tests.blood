@@ -1,0 +1,17 @@
+// owns: overlay draw checks: debug panel, tomorrow card, banner and memory overlay register commands/regions
+// reads: rw_render (overlay, frame, hud), rw_app
+// writes: nothing
+// invariants: memory overlay replaces HUD regions; debug overlay adds readouts
+namespace rw_render
+
+test "debug overlay and tomorrow card draw commands" {
+    let g = rw_app.new_game()
+    rw_app.step_fixed(mut g, rw_app.FIXED_DT)
+    g.ui.debug_open = true
+    g.flow.tomorrow_timer = 2.0
+    let out: Vec<u8> = Vec.with_capacity(rw_app.DRAW_CAP + 64u64)
+    for _ in 0..rw_app.DRAW_CAP + 64u64 { out.push(0u8) }
+    let n = draw_frame(mut g, mut out)
+    assert n > 1000u64
+    assert cmd_count(g.draw) > 80u64
+}

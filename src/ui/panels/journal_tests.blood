@@ -1,0 +1,17 @@
+// owns: checks that the journal panel registers its plate and draws without alloc
+// reads: rw_ui (journal), rw_save
+// writes: nothing
+// invariants: journal tray registers one non-focusable plate region
+namespace rw_ui
+
+test "journal panel registers a plate region" {
+    let c = rw_render.cmd_new(4096u64)
+    let r = regions_empty()
+    let t = theme_for(rw_content.palette_at(0.5))
+    let tray = tray_rect(rw_core.rect(0.0, 0.0, 960.0, 600.0))
+    let collect = rw_save.collect_new()
+    draw_journal(mut c, mut r, tray, t, collect, 0u32, 1.0)
+    assert r.n == 1u64
+    assert r.list[0u64].id == UiId.PanelPlate && r.list[0u64].action is .Noop
+    assert rw_render.cmd_count(c) > 10u64 && rw_render.cmd_bytes(c).len() < 4096u64
+}

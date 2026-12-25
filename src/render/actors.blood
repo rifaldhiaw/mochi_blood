@@ -1,0 +1,140 @@
+// owns: Mochi 1:1 with rain_world: white body/head snowman circles, spring pose, eye expressions, race streaks, dust and heart particles (creatures live in creatures.blood, items in items.blood)
+// reads: rw_player Player/Fx, rw_pet MoodParams, camera
+// writes: CmdBuf passed `mut`
+// invariants: Mochi visuals stay 1:1 with the reference; culls off-stage; draws only existing ops
+namespace rw_render
+
+pub fn draw_mochi(mut c: CmdBuf, p: rw_player.Player, fx: rw_player.Fx, mood: rw_pet.MoodParams, cam: rw_player.Camera, time: f32) {
+    let _ = time
+    let cx = rw_player.cam_to_stage_x(cam, p.x)
+    let cy = rw_player.cam_to_stage_y(cam, p.y)
+    if cx < -80.0 || cx > 1040.0 { return }
+    let origin_y = cy + 25.0
+    let white = rw_core.rgb(1.0, 1.0, 1.0)
+    let shadow = rw_core.rgb(0.878, 0.878, 0.878)
+    let race = if p.running { rw_core.clamp01(p.run_power) } else { 0.0 }
+    let racing = race > 0.0
+    let race_dir: f32 = if p.vx >= 0.0 { 1.0 } else { -1.0 }
+    if racing { draw_race_streaks(mut c, cx, origin_y, fx.run_time, race_dir, race) }
+    let body_rot = rw_core.clampf(p.vx * 0.0012, -0.25, 0.25) + race_dir * 0.15 * race
+    let race_sx: f32 = 1.0 + 0.09 * race
+    let race_sy: f32 = 1.0 - 0.07 * race
+    let breathe_y = if p.on_ground && rw_core.absf(p.vx) < 20.0 {
+        1.0 + std.f32.sin(fx.idle_time * 2.0) * 0.04
+    } else {
+        1.0
+    }
+    rw_render.push_xform(mut c, cx + fx.body_x, origin_y + fx.body_y, body_rot, fx.squash_x * race_sx, fx.squash_y * breathe_y * race_sy)
+    rw_render.circle(mut c, 0.0, 1.5, rw_player.BODY_RADIUS, shadow)
+    rw_render.circle(mut c, 0.0, 0.0, rw_player.BODY_RADIUS, white)
+    rw_render.pop(mut c)
+    let head_burst = std.f32.sin(3.14159265 * rw_core.clamp01(p.run_power))
+    let head_rot = rw_core.clampf(p.vx * 0.0025, -0.4, 0.4) + race_dir * 0.1 * head_burst
+    let head_stretch = rw_core.clampf(1.0 + fx.head_vy * 0.001, 0.8, 1.2)
+    let race_head_stretch = head_burst * 0.18
+    rw_render.push_xform(mut c, cx + fx.head_x, origin_y + fx.head_y, head_rot, 2.0 - head_stretch + race_head_stretch, head_stretch - race_head_stretch * 0.5)
+    rw_render.circle(mut c, 0.0, 1.0, rw_player.HEAD_RADIUS, shadow)
+    rw_render.circle(mut c, 0.0, 0.0, rw_player.HEAD_RADIUS, white)
+    draw_mochi_eyes(mut c, p, fx, mood)
+    rw_render.pop(mut c)
+}
+
+priv fn draw_race_streaks(mut c: CmdBuf, cx: f32, origin_y: f32, run_time: f32, race_dir: f32, race: f32) {
+    let streak = rw_core.rgb(0.90, 0.94, 1.0)
+    let _ = race
+    for i in 0..4u64 {
+        let fi = i.to_f32()
+        let phase = std.f32.sin(run_time * 1.3 + fi * 1.9)
+        let sy = origin_y - 44.0 + fi * 12.0 + phase * 2.0
+        let stretch = 20.0 + 12.0 * rw_core.absf(phase)
+        let x0 = cx - race_dir * (32.0 + fi * 4.0)
+        let x1 = x0 - race_dir * stretch
+        rw_render.line(mut c, x0, sy, x1, sy, 2.2, rw_core.with_a(streak, 0.34))
+    }
+}
+
+priv fn draw_mochi_eyes(mut c: CmdBuf, p: rw_player.Player, fx: rw_player.Fx, mood: rw_pet.MoodParams) {
+    let eye = rw_core.rgb(0.102, 0.102, 0.102)
+    let racing = p.running && p.run_power > 0.0
+    let scale: f32 = 1.25
+    let look_factor = 1.0 - mood.looking_forward
+    let hshift = p.look_x * 7.0 * scale * look_factor
+    let vshift = p.look_y * 3.0 * scale * look_factor
+    let base_eye_y = (if mood.is_sleeping { 1.0 } else { -0.5 }) * scale
+    let foreshorten = 1.0 - rw_core.absf(p.look_x) * 0.5
+    let spacing = 2.4 * scale * (mood.looking_forward + foreshorten)
+    let eye_y = base_eye_y + vshift
+    let eye_lx = hshift - spacing
+    let eye_rx = hshift + spacing
+    if mood.bad_mood_intensity > 0.01 && !mood.is_sleeping {
+        let eye_width = (3.5 + mood.bad_mood_intensity * 0.5) * scale
+        let eye_height = (0.8 + mood.bad_mood_intensity * 0.4) * scale
+        let annoyed_spacing = (1.0 + mood.bad_mood_intensity * 1.5) * scale
+        let cy = eye_y + 0.5 * scale
+        rw_render.rect(mut c, hshift - annoyed_spacing - eye_width * 0.5, cy - eye_height * 0.5, eye_width, eye_height, eye)
+        rw_render.rect(mut c, hshift + annoyed_spacing - eye_width * 0.5, cy - eye_height * 0.5, eye_width, eye_height, eye)
+    } else if mood.is_shocked {
+        let r = 2.4 * scale
+        rw_render.circle(mut c, eye_lx, eye_y, r, eye)
+        rw_render.circle(mut c, eye_rx, eye_y, r, eye)
+    } else if fx.blink > 0.0 || mood.is_sleeping {
+        let half_w = 1.2 * scale
+        rw_render.line(mut c, eye_lx - half_w, eye_y, eye_lx + half_w, eye_y, 1.2 * scale, eye)
+        rw_render.line(mut c, eye_rx - half_w, eye_y, eye_rx + half_w, eye_y, 1.2 * scale, eye)
+    } else if mood.is_dozy {
+        let half_w = 1.9 * scale
+        rw_render.line(mut c, eye_lx - half_w, eye_y + 0.5 * scale, eye_lx + half_w, eye_y + 0.5 * scale, 1.3 * scale, rw_core.with_a(eye, 0.92))
+        rw_render.line(mut c, eye_rx - half_w, eye_y + 0.5 * scale, eye_rx + half_w, eye_y + 0.5 * scale, 1.3 * scale, rw_core.with_a(eye, 0.92))
+    } else if mood.is_focused || racing {
+        let comp = rw_core.clampf(1.0 - rw_core.absf(p.look_x) * 0.2, 0.7, 1.0)
+        rw_render.ellipse(mut c, eye_lx, eye_y, 1.7 * scale * comp, 0.75 * scale, eye)
+        rw_render.ellipse(mut c, eye_rx, eye_y, 1.7 * scale * comp, 0.75 * scale, eye)
+    } else if mood.is_smiling {
+        let smile_h = 1.8 * scale
+        let smile_w = 1.5 * scale
+        rw_render.quad(mut c, eye_lx - smile_w, eye_y, eye_lx, eye_y - smile_h, eye_lx + smile_w, eye_y, 1.3 * scale, eye)
+        rw_render.quad(mut c, eye_rx - smile_w, eye_y, eye_rx, eye_y - smile_h, eye_rx + smile_w, eye_y, 1.3 * scale, eye)
+    } else if mood.is_cosy {
+        let cosy_w = 2.0 * scale
+        let cosy_h = 1.15 * scale
+        rw_render.quad(mut c, eye_lx - cosy_w, eye_y - 0.25 * scale, eye_lx, eye_y + cosy_h, eye_lx + cosy_w, eye_y - 0.25 * scale, 1.2 * scale, eye)
+        rw_render.quad(mut c, eye_rx - cosy_w, eye_y - 0.25 * scale, eye_rx, eye_y + cosy_h, eye_rx + cosy_w, eye_y - 0.25 * scale, 1.2 * scale, eye)
+    } else {
+        let width_factor = rw_core.clampf(1.0 - rw_core.absf(p.look_x) * 0.25, 0.65, 1.0)
+        let wide = if mood.is_curious { 1.12 } else { 1.0 }
+        let erx = 1.6 * scale * width_factor * wide
+        let ery = (if mood.is_bored { 1.0 } else { 1.6 }) * scale * wide
+        rw_render.ellipse(mut c, eye_lx, eye_y, erx, ery, eye)
+        rw_render.ellipse(mut c, eye_rx, eye_y, erx, ery, eye)
+    }
+}
+
+pub fn draw_fx(mut c: CmdBuf, fx: rw_player.Fx, p: rw_player.Player, cam: rw_player.Camera) {
+    let cx = rw_player.cam_to_stage_x(cam, p.x)
+    let cy = rw_player.cam_to_stage_y(cam, p.y)
+    let dust_col = rw_core.rgb(0.631, 0.631, 0.631)
+    for i in 0..rw_player.DUST_CAP {
+        let d = fx.dust[i]
+        if d.life > 0.0 {
+            let t = rw_core.clamp01(d.life / d.max)
+            let radius = (4.0 + 6.0 * (1.0 - t)) * d.size * 0.45
+            let alpha = rw_core.clampf(d.life * 0.9, 0.0, 0.9)
+            rw_render.circle(mut c, cx + d.x, cy + 25.0 + d.y, radius, rw_core.with_a(dust_col, alpha))
+        }
+    }
+    let heart = rw_core.rgb(1.0, 0.42, 0.56)
+    for i in 0..rw_player.HEART_CAP {
+        let h = fx.hearts[i]
+        if h.life > 0.0 {
+            let alpha = rw_core.clamp01(h.life * 1.5)
+            let pop = rw_core.clamp01((1.0 - h.life) * 5.0 + 0.45)
+            let s = h.size * 0.72 * (0.55 + 0.45 * pop)
+            let hx = cx + h.x
+            let hy = cy - 26.0 + h.y
+            rw_render.circle(mut c, hx - s * 0.42, hy - s * 0.18, s * 0.56, rw_core.with_a(heart, alpha * 0.96))
+            rw_render.circle(mut c, hx + s * 0.42, hy - s * 0.18, s * 0.56, rw_core.with_a(heart, alpha * 0.96))
+            rw_render.tri(mut c, hx - s * 0.92, hy + s * 0.02, hx + s * 0.92, hy + s * 0.02, hx, hy + s * 1.08, rw_core.with_a(heart, alpha * 0.96))
+            rw_render.circle(mut c, hx - s * 0.48, hy - s * 0.36, s * 0.20, rw_core.rgba(1.0, 1.0, 1.0, alpha * 0.55))
+        }
+    }
+}

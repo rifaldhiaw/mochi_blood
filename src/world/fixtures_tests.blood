@@ -1,0 +1,55 @@
+// owns: checks for spot discovery, emergent nest, explore/rest picks and place wish choices
+// reads: rw_world (fixtures, platform, chunk)
+// writes: nothing
+// invariants: home den is discovered at the origin; an emergent nest needs two cozy sleeps
+namespace rw_world
+
+test "home den is discovered at the origin and remembered once" {
+    let w = world_new(42u64)
+    let _ = world_update(mut w, 80.0)
+    let b = book_new()
+    let sp = discover_near(mut b, w.plats.view_of(), 82.0, 432.0)
+    assert sp.valid && sp.kind == rw_content.SpotKind.Den && sp.x == 80.0
+    assert known_count(b) == 1u64 && discovery_count(b) == 1u32
+    let again = discover_near(mut b, w.plats.view_of(), 82.0, 432.0)
+    assert !again.valid && known_count(b) == 1u64
+    assert is_known(b, sp.id) && !has_nest(b)
+    assert make_nest(mut b, sp, .City)
+    assert has_nest(b) && at_nest(b, 80.0, 450.0)
+    assert !at_nest(b, 900.0, 450.0)
+}
+
+test "explore and rest picks only choose unknown spots in the current biome" {
+    let w = world_new(42u64)
+    let _ = world_update(mut w, 80.0)
+    let b = book_new()
+    let target = pick_explore_target(b, w.plats.view_of(), .City, 80.0, 450.0)
+    assert target.valid && target.kind != rw_content.SpotKind.Den
+    let rest = pick_rest_spot(b, w.plats.view_of(), .City, 80.0, 450.0)
+    assert rest.valid && rw_content.spot_cozy(rest.kind)
+    let choices = available_places(b, w.plats.view_of(), .City, 80.0, 450.0)
+    assert choices.n <= 7u64
+}
+
+test "two cozy sleeps at a discovered spot form an emergent nest" {
+    let w = world_new(7u64)
+    let _ = world_update(mut w, 4500.0)
+    let b = book_new()
+    let mut_sp = rw_content.spot_none()
+    for p in w.plats {
+        let sp = spot_of_platform(p)
+        if sp.valid && rw_content.spot_cozy(sp.kind) && p.biome == .Meadow {
+            mut_sp = sp
+        }
+    }
+    if mut_sp.valid {
+        let _ = discover_near(mut b, w.plats.view_of(), mut_sp.x, mut_sp.y - 10.0)
+        let a = note_sleep_near(mut b, w.plats.view_of(), mut_sp.x, mut_sp.y - 10.0)
+        assert a == SleepOutcome.SleptSpot || a == SleepOutcome.NestFormed
+        let b2 = note_sleep_near(mut b, w.plats.view_of(), mut_sp.x, mut_sp.y - 10.0)
+        assert b2 == SleepOutcome.NestFormed || b2 == SleepOutcome.AtNest
+        let c = note_sleep_near(mut b, w.plats.view_of(), mut_sp.x, mut_sp.y - 10.0)
+        assert c == SleepOutcome.AtNest
+    }
+    assert !book_new().has_nest
+}

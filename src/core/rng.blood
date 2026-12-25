@@ -1,0 +1,71 @@
+// owns: deterministic hash-seeded values (mix64/hash01) and the stateful xorshift Rng
+// reads: nothing
+// writes: nothing (Rng is a Copy value passed `mut`)
+// invariants: same seed always yields the same sequence; no ambient randomness
+namespace rw_core
+
+@overflow(wrap)
+pub fn mix64(z_in: u64) -> u64 {
+    let z = z_in + 0x9E3779B97F4A7C15u64
+    let z = (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9u64
+    let z = (z ^ (z >> 27u64)) * 0x94D049BB133111EBu64
+    z ^ (z >> 31u64)
+}
+
+// Hash any tuple of words into one well-mixed u64.
+pub fn hash_words(seed: u64, a: u64, b: u64, c: u64) -> u64 {
+    let h = mix64(seed ^ 0x243F6A8885A308D3u64)
+    let h = mix64(h ^ a.wrapping_mul(0x9E3779B97F4A7C15u64))
+    let h = mix64(h ^ b.wrapping_mul(0xC2B2AE3D27D4EB4Fu64))
+    let h = mix64(h ^ c.wrapping_mul(0x165667B19E3779F9u64))
+    h
+}
+
+pub fn hash01(seed: u64) -> f32 {
+    let v = mix64(seed + 0x517CC1B7u64)
+    (v >> 40u64).to_u32().to_f32() / 16777216.0
+}
+
+pub fn hash_signed(seed: u64) -> f32 { hash01(seed) * 2.0 - 1.0 }
+
+pub fn hash_range(seed: u64, lo: f32, hi: f32) -> f32 {
+    lo + hash01(seed) * (hi - lo)
+}
+
+@derive(Copy)
+pub struct Rng {
+    state: u64
+}
+
+pub fn rng_new(seed: u64) -> Rng {
+    let s = if seed == 0u64 { 0x9e3779b97f4a7c15u64 } else { seed }
+    Rng { state: s }
+}
+
+pub fn rng_u64(mut r: Rng) -> u64 {
+    let x = r.state
+    let a = x ^ (x << 13u64)
+    let b = a ^ (a >> 7u64)
+    let c = b ^ (b << 17u64)
+    r.state = c
+    c
+}
+
+pub fn rng_f32(mut r: Rng) -> f32 {
+    let v = rng_u64(mut r)
+    (v >> 40u64).to_u32().to_f32() / 16777216.0
+}
+
+pub fn rng_range(mut r: Rng, lo: f32, hi: f32) -> f32 {
+    lo + rng_f32(mut r) * (hi - lo)
+}
+
+pub fn rng_bool(mut r: Rng) -> bool {
+    rng_f32(mut r) < 0.5
+}
+
+pub fn rng_int(mut r: Rng, n: u64) -> u64 {
+    if n == 0u64 { return 0u64 }
+    let v = rng_f32(mut r) * n.to_f32()
+    if v < 0.0 { 0u64 } else if v >= n.to_f32() { n - 1u64 } else { v.to_u64() }
+}

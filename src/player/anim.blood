@@ -1,0 +1,276 @@
+// owns: player feedback effects: dust ring, heart bursts, head/body spring pose, squash/bounce and run footstep cues
+// reads: Player kinematics, MoodParams (smile/sleep flags), dt
+// writes: Fx value passed `mut`, returns FxOut (cue list)
+// invariants: particle pools are fixed-size; easing springs always converge
+namespace rw_player
+
+pub const DUST_CAP: u64 = 12u64
+pub const HEART_CAP: u64 = 6u64
+pub const BODY_RADIUS: f32 = 22.5
+pub const HEAD_RADIUS: f32 = 12.5
+pub const BODY_Y: f32 = -18.125
+pub const HEAD_Y: f32 = -40.0
+pub const SIZE_SCALE: f32 = 1.25
+
+@derive(Copy)
+pub struct DustMote { x: f32, y: f32, vx: f32, vy: f32, life: f32, max: f32, size: f32 }
+
+@derive(Copy)
+pub struct Heart { x: f32, y: f32, vx: f32, vy: f32, life: f32, size: f32 }
+
+pub struct Fx {
+    dust: [DustMote; 12]
+    dust_n: u64
+    dust_head: u64
+    hearts: [Heart; 6]
+    hearts_n: u64
+    hearts_head: u64
+    idle_time: f32
+    body_x: f32
+    body_y: f32
+    body_vx: f32
+    body_vy: f32
+    head_x: f32
+    head_y: f32
+    head_vx: f32
+    head_vy: f32
+    squash_x: f32
+    squash_xv: f32
+    squash_y: f32
+    squash_yv: f32
+    bounce: f32
+    run_time: f32
+    step_timer: f32
+    was_moving: bool
+    blink_timer: f32
+    blink: f32
+}
+
+@derive(Copy)
+pub struct FxOut {
+    cues: rw_content.CueList
+}
+
+pub fn fx_new() -> Fx {
+    let d = DustMote { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, max: 1.0, size: 1.0 }
+    let h = Heart { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, size: 1.0 }
+    Fx {
+        dust: [d, d, d, d, d, d, d, d, d, d, d, d]
+        dust_n: 0u64
+        dust_head: 0u64
+        hearts: [h, h, h, h, h, h]
+        hearts_n: 0u64
+        hearts_head: 0u64
+        idle_time: 0.0
+        body_x: 0.0
+        body_y: BODY_Y
+        body_vx: 0.0
+        body_vy: 0.0
+        head_x: 0.0
+        head_y: HEAD_Y
+        head_vx: 0.0
+        head_vy: 0.0
+        squash_x: 1.0
+        squash_xv: 0.0
+        squash_y: 1.0
+        squash_yv: 0.0
+        bounce: 0.0
+        run_time: 0.0
+        step_timer: 0.0
+        was_moving: false
+        blink_timer: 2.6
+        blink: 0.0
+    }
+}
+
+// A happy little hop (wish kept): kicks the pose springs upward so Mochi
+// bounces with joy without touching movement physics.
+pub fn fx_hop(mut fx: Fx) {
+    fx.body_vy = -430.0
+    fx.head_vy = -500.0
+    fx.squash_y = 1.30
+    fx.squash_x = 0.84
+    fx.squash_yv = 1.4
+    fx.squash_xv = -1.4
+}
+
+pub fn fx_land(mut fx: Fx, impact: f32) {
+    let force = rw_core.clampf(impact / 600.0, 0.0, 0.7)
+    fx.squash_y = 1.0 - force * 0.4
+    fx.squash_x = 1.0 + force * 0.4
+    fx.squash_yv = -5.0 * force
+    fx.squash_xv = 5.0 * force
+    spawn_dust(mut fx, 0.0, 2u64)
+}
+
+pub fn fx_pet(mut fx: Fx) {
+    for i in 0..3u64 {
+        let slot = fx.hearts_head
+        fx.hearts_head = (fx.hearts_head + 1u64) % HEART_CAP
+        if fx.hearts_n < HEART_CAP { fx.hearts_n += 1u64 }
+        let a = (i.to_f32() - 1.0) * 0.7
+        fx.hearts[slot] = Heart {
+            x: 0.0
+            y: 0.0
+            vx: std.f32.sin(a) * 26.0
+            vy: -34.0 - i.to_f32() * 9.0
+            life: 0.85 + i.to_f32() * 0.12
+            size: 7.0 + rw_core.hash01(i * 17u64 + 3u64) * 3.0
+        }
+    }
+}
+
+priv fn spawn_dust(mut fx: Fx, dir: f32, count: u64) {
+    for i in 0..count {
+        let slot = fx.dust_head
+        fx.dust_head = (fx.dust_head + 1u64) % DUST_CAP
+        if fx.dust_n < DUST_CAP { fx.dust_n += 1u64 }
+        let side = (i % 2u64).to_f32() * 2.0 - 1.0
+        fx.dust[slot] = DustMote {
+            x: side * 8.0
+            y: 0.0
+            vx: side * 18.0 - dir * 12.0
+            vy: -14.0 - rw_core.hash01(i * 31u64 + fx.dust_head) * 16.0
+            life: 0.35 + rw_core.hash01(i * 7u64 + 5u64) * 0.2
+            max: 0.55
+            size: 3.0 + rw_core.hash01(i * 13u64 + 1u64) * 2.5
+        }
+    }
+}
+
+priv fn spring_vec(pos: f32, vel: f32, target: f32, stiffness: f32, damping: f32, dt: f32) -> (f32, f32) {
+    let nv = (vel + (target - pos) * stiffness * dt) * damping
+    let np = pos + nv * dt
+    (np, nv)
+}
+
+// Run bounce, idle sway and the body/head springs that give Mochi its living
+// snowman silhouette (shared with the rain_world feel).
+priv fn step_pose(mut fx: Fx, p: Player, mood: rw_pet.MoodParams, dt: f32) {
+    let speed = rw_core.absf(p.vx)
+    let on_ground = p.on_ground
+    let running = on_ground && speed > 20.0
+    if running {
+        fx.run_time += dt * (speed / 100.0) * 15.0
+        let bounce_amp = if p.running { 4.4 } else { 3.0 }
+        fx.bounce = rw_core.absf(std.f32.sin(fx.run_time)) * bounce_amp * SIZE_SCALE
+        fx.idle_time = 0.0
+    } else if on_ground {
+        fx.idle_time += dt
+        fx.bounce += (0.0 - fx.bounce) * dt * 10.0
+    } else {
+        fx.bounce += (0.0 - fx.bounce) * dt * 10.0
+        fx.idle_time = 0.0
+    }
+    if p.just_jumped || p.just_double {
+        fx.squash_y = 1.3
+        fx.squash_x = 0.8
+        fx.squash_yv = 1.0
+        fx.squash_xv = -1.0
+        let dir = if p.vx > 0.0 { 1.0 } else if p.vx < 0.0 { -1.0 } else { 0.0 }
+        fx.head_vx += dir * 15.0 * SIZE_SCALE
+        fx.body_vx += dir * 5.0 * SIZE_SCALE
+    }
+    let race = if p.running { rw_core.clamp01(p.run_power) } else { 0.0 }
+    let racing = race > 0.0
+    let race_dir: f32 = if p.vx > 0.0 { 1.0 } else if p.vx < 0.0 { -1.0 } else { p.facing }
+    let lean_mult = (if on_ground { 0.02 } else { 0.1 }) * mood.lean_multiplier
+    let body_lean = rw_core.clampf(p.vx * lean_mult, if racing { -14.0 } else { -8.0 }, if racing { 14.0 } else { 8.0 })
+    let body_tx = body_lean - race_dir * 1.5 * SIZE_SCALE * race
+    let body_ty = BODY_Y - fx.bounce - 2.0 * SIZE_SCALE * race
+    let head_lean_mult = if on_ground { 0.05 } else { 0.12 }
+    let head_lean = rw_core.clampf(p.vx * head_lean_mult, if racing { -24.0 } else { -18.0 }, if racing { 24.0 } else { 18.0 })
+    step_head(mut fx, p, mood, dt, race_dir, head_lean, on_ground, speed)
+    let body = spring_vec(fx.body_x, fx.body_vx, body_tx, 150.0, 0.85, dt)
+    fx.body_x = body.0
+    fx.body_vx = body.1
+    let body_y = spring_vec(fx.body_y, fx.body_vy, body_ty, 150.0, 0.85, dt)
+    fx.body_y = body_y.0
+    fx.body_vy = body_y.1
+    step_squash(mut fx, dt)
+}
+
+priv fn step_head(mut fx: Fx, p: Player, mood: rw_pet.MoodParams, dt: f32, race_dir: f32, head_lean_in: f32, on_ground: bool, speed: f32) {
+    let mut_head_lean = head_lean_in
+    let vertical_stretch = if !on_ground { rw_core.clampf(p.vy * -0.02, -5.0, 5.0) } else { 0.0 }
+    let mut_sway_x = if on_ground && speed < 20.0 { std.f32.sin(fx.idle_time * 1.5) * 1.5 * SIZE_SCALE } else { 0.0 }
+    let mut_sway_y = if on_ground && speed < 20.0 { std.f32.cos(fx.idle_time * 2.5) * 1.0 * SIZE_SCALE } else { 0.0 }
+    if mood.is_curious && mood.bad_mood_intensity <= 0.01 { mut_head_lean += p.look_x * 3.5 * SIZE_SCALE }
+    if mood.is_focused && mood.bad_mood_intensity <= 0.01 { mut_head_lean += p.look_x * 6.0 * SIZE_SCALE }
+    if mood.is_sleeping {
+        mut_sway_y += 4.0 * SIZE_SCALE
+        mut_sway_x -= p.facing * 2.0 * SIZE_SCALE
+    } else if mood.is_dozy {
+        mut_sway_y += 2.2 * SIZE_SCALE
+    }
+    if mood.is_cosy && on_ground {
+        mut_sway_y += std.f32.sin(fx.idle_time * 1.2) * 1.2 * SIZE_SCALE
+    }
+    let mut_raw = HEAD_Y - fx.bounce - vertical_stretch + mut_sway_y + p.look_y * 10.0 * mood.looking_offset
+    if mood.is_pouncing { mut_raw += 15.0 * SIZE_SCALE }
+    let head_burst = std.f32.sin(rw_core.PI * rw_core.clamp01(p.run_power))
+    let head_tx = mut_head_lean + mut_sway_x + p.look_x * 12.0 * mood.looking_offset + race_dir * 12.0 * SIZE_SCALE * head_burst
+    let head_ty = mut_raw + 12.0 * SIZE_SCALE * head_burst
+    let head = spring_vec(fx.head_x, fx.head_vx, head_tx, 220.0, 0.8, dt)
+    fx.head_x = head.0
+    fx.head_vx = head.1
+    let head_y = spring_vec(fx.head_y, fx.head_vy, head_ty, 220.0, 0.8, dt)
+    fx.head_y = head_y.0
+    fx.head_vy = head_y.1
+}
+
+priv fn step_squash(mut fx: Fx, dt: f32) {
+    let sx = (fx.squash_xv + (1.0 - fx.squash_x) * 90.0 * dt) * 0.75
+    fx.squash_xv = sx
+    fx.squash_x += sx * dt
+    let sy = (fx.squash_yv + (1.0 - fx.squash_y) * 90.0 * dt) * 0.75
+    fx.squash_yv = sy
+    fx.squash_y += sy * dt
+}
+
+pub fn fx_update(mut fx: Fx, p: Player, mood: rw_pet.MoodParams, dt: f32) -> FxOut {
+    let out = FxOut { cues: rw_content.cues_empty() }
+    let moving = rw_core.absf(p.vx) > 20.0 && p.on_ground
+    if moving && !fx.was_moving && rw_core.absf(p.vx) > MAX_SPEED * 0.6 && p.running {
+        spawn_dust(mut fx, rw_core.signf(p.vx), 2u64)
+    }
+    if !moving && fx.was_moving && rw_core.absf(p.vx) < 40.0 && p.on_ground {
+        rw_content.cue_push(mut out.cues, .RunStop)
+        spawn_dust(mut fx, 0.0, 1u64)
+    }
+    if moving && rw_core.absf(p.vx) > 40.0 && !mood.is_sleeping {
+        fx.step_timer -= dt
+        if fx.step_timer <= 0.0 {
+            fx.step_timer = if p.running { 0.21 } else { 0.3 }
+            rw_content.cue_push(mut out.cues, .RunStep)
+            if p.running { spawn_dust(mut fx, rw_core.signf(p.vx), 1u64) }
+        }
+    } else {
+        fx.step_timer = 0.0
+    }
+    fx.was_moving = moving
+    step_pose(mut fx, p, mood, dt)
+    fx.blink_timer -= dt
+    if fx.blink_timer <= 0.0 {
+        fx.blink = 0.14
+        fx.blink_timer = 2.2 + rw_core.hash01(std.f32.to_bits(fx.step_timer).to_u64() + 9u64) * 3.0
+    }
+    if fx.blink > 0.0 { fx.blink = rw_core.maxf(0.0, fx.blink - dt) }
+    for i in 0..DUST_CAP {
+        if fx.dust[i].life > 0.0 {
+            fx.dust[i].life -= dt
+            fx.dust[i].x += fx.dust[i].vx * dt
+            fx.dust[i].y += fx.dust[i].vy * dt
+            fx.dust[i].vy += 24.0 * dt
+        }
+    }
+    for i in 0..HEART_CAP {
+        if fx.hearts[i].life > 0.0 {
+            fx.hearts[i].life -= dt
+            fx.hearts[i].x += fx.hearts[i].vx * dt
+            fx.hearts[i].y += fx.hearts[i].vy * dt
+            fx.hearts[i].vy += 16.0 * dt
+        }
+    }
+    out
+}

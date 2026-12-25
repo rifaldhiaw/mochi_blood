@@ -1,0 +1,236 @@
+// owns: packed draw-command stream writer (CmdBuf) and the Op catalog (codes, kebab names, fixed payload sizes)
+// reads: rw_core.pack, rw_core.Color/str bytes
+// writes: CmdBuf bytes (bounded by capacity; dropped when full)
+// invariants: every command is [u8 op, u8 aux, u16 payload_len, payload...]; fixed payload sizes match op_fixed_payload
+namespace rw_render
+
+@derive(Copy, Eq)
+pub enum Op {
+    GradRect, Rect, Circle, Tri, Glow, Line, Ellipse, Quad, Ring, PushXform, Pop,
+    Cloud, RoundRect, RoundStroke, Text, AlphaPush, AlphaPop, Arc, ClipPush, ClipPop,
+}
+
+pub const OP_COUNT: u64 = 20u64
+
+pub const ALL_OPS: [Op; 20] = [
+    .GradRect, .Rect, .Circle, .Tri, .Glow, .Line, .Ellipse, .Quad, .Ring, .PushXform, .Pop,
+    .Cloud, .RoundRect, .RoundStroke, .Text, .AlphaPush, .AlphaPop, .Arc, .ClipPush, .ClipPop,
+]
+
+pub fn op_code(op: Op) -> u8 {
+    match op {
+        .GradRect => 0u8
+        .Rect => 1u8
+        .Circle => 2u8
+        .Tri => 3u8
+        .Glow => 4u8
+        .Line => 5u8
+        .Ellipse => 6u8
+        .Quad => 7u8
+        .Ring => 8u8
+        .PushXform => 9u8
+        .Pop => 10u8
+        .Cloud => 11u8
+        .RoundRect => 12u8
+        .RoundStroke => 13u8
+        .Text => 14u8
+        .AlphaPush => 15u8
+        .AlphaPop => 16u8
+        .Arc => 17u8
+        .ClipPush => 18u8
+        .ClipPop => 19u8
+    }
+}
+
+pub fn op_name(op: Op) -> str {
+    match op {
+        .GradRect => "gradRect"
+        .Rect => "rect"
+        .Circle => "circle"
+        .Tri => "tri"
+        .Glow => "glow"
+        .Line => "line"
+        .Ellipse => "ellipse"
+        .Quad => "quad"
+        .Ring => "ring"
+        .PushXform => "pushXform"
+        .Pop => "pop"
+        .Cloud => "cloud"
+        .RoundRect => "roundRect"
+        .RoundStroke => "roundStroke"
+        .Text => "text"
+        .AlphaPush => "alphaPush"
+        .AlphaPop => "alphaPop"
+        .Arc => "arc"
+        .ClipPush => "clipPush"
+        .ClipPop => "clipPop"
+    }
+}
+
+// Fixed payload bytes; -1 for variable-length Text.
+pub fn op_fixed_payload(op: Op) -> i64 {
+    match op {
+        .GradRect => 24i64
+        .Rect => 20i64
+        .Circle => 16i64
+        .Tri => 28i64
+        .Glow => 16i64
+        .Line => 24i64
+        .Ellipse => 20i64
+        .Quad => 32i64
+        .Ring => 20i64
+        .PushXform => 20i64
+        .Pop => 0i64
+        .Cloud => 24i64
+        .RoundRect => 24i64
+        .RoundStroke => 28i64
+        .Text => -1i64
+        .AlphaPush => 4i64
+        .AlphaPop => 0i64
+        .Arc => 28i64
+        .ClipPush => 16i64
+        .ClipPop => 0i64
+    }
+}
+
+pub struct CmdBuf {
+    p: rw_core.Pack
+    count: u64
+}
+
+pub fn cmd_new(cap: u64) -> CmdBuf {
+    CmdBuf { p: rw_core.pack_new(cap), count: 0u64 }
+}
+
+pub fn cmd_clear(mut c: CmdBuf) {
+    rw_core.pack_clear(mut c.p)
+    c.count = 0u64
+}
+
+pub fn cmd_bytes(c: CmdBuf) -> [u8] { rw_core.pack_view(c.p) }
+
+priv fn cmd_byte_len(c: CmdBuf) -> u64 { rw_core.pack_len(c.p) }
+
+pub fn cmd_count(c: CmdBuf) -> u64 { c.count }
+
+pub fn cmd_full(c: CmdBuf) -> bool { rw_core.pack_full(c.p) }
+
+priv fn begin(mut c: CmdBuf, op: Op, aux: u8, payload_len: u64) -> bool {
+    if rw_core.pack_len(c.p) + 4u64 + payload_len > c.p.cap {
+        c.p.full = true
+        return false
+    }
+    let code = op_code(op).to_u16()
+    rw_core.pack_u8(mut c.p, (code & 255u16).to_u8())
+    rw_core.pack_u8(mut c.p, aux)
+    rw_core.pack_u16(mut c.p, payload_len.to_u16())
+    c.count += 1u64
+    true
+}
+
+priv fn wf(mut c: CmdBuf, v: f32) { rw_core.pack_f32(mut c.p, v) }
+priv fn wc(mut c: CmdBuf, col: rw_core.Color) { rw_core.pack_u32(mut c.p, rw_core.pack(col)) }
+
+pub fn grad_rect(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32, top: rw_core.Color, bottom: rw_core.Color) {
+    if !begin(mut c, .GradRect, 0u8, 24u64) { return }
+    wf(mut c, x); wf(mut c, y); wf(mut c, w); wf(mut c, h); wc(mut c, top); wc(mut c, bottom)
+}
+
+pub fn rect(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32, col: rw_core.Color) {
+    if !begin(mut c, .Rect, 0u8, 20u64) { return }
+    wf(mut c, x); wf(mut c, y); wf(mut c, w); wf(mut c, h); wc(mut c, col)
+}
+
+pub fn circle(mut c: CmdBuf, cx: f32, cy: f32, r: f32, col: rw_core.Color) {
+    if !begin(mut c, .Circle, 0u8, 16u64) { return }
+    wf(mut c, cx); wf(mut c, cy); wf(mut c, r); wc(mut c, col)
+}
+
+pub fn tri(mut c: CmdBuf, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, col: rw_core.Color) {
+    if !begin(mut c, .Tri, 0u8, 28u64) { return }
+    wf(mut c, x1); wf(mut c, y1); wf(mut c, x2); wf(mut c, y2); wf(mut c, x3); wf(mut c, y3); wc(mut c, col)
+}
+
+pub fn glow(mut c: CmdBuf, cx: f32, cy: f32, r: f32, col: rw_core.Color) {
+    if !begin(mut c, .Glow, 0u8, 16u64) { return }
+    wf(mut c, cx); wf(mut c, cy); wf(mut c, r); wc(mut c, col)
+}
+
+pub fn line(mut c: CmdBuf, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, col: rw_core.Color) {
+    if !begin(mut c, .Line, 0u8, 24u64) { return }
+    wf(mut c, x1); wf(mut c, y1); wf(mut c, x2); wf(mut c, y2); wf(mut c, width); wc(mut c, col)
+}
+
+pub fn ellipse(mut c: CmdBuf, cx: f32, cy: f32, rx: f32, ry: f32, col: rw_core.Color) {
+    if !begin(mut c, .Ellipse, 0u8, 20u64) { return }
+    wf(mut c, cx); wf(mut c, cy); wf(mut c, rx); wf(mut c, ry); wc(mut c, col)
+}
+
+pub fn quad(mut c: CmdBuf, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, width: f32, col: rw_core.Color) {
+    if !begin(mut c, .Quad, 0u8, 32u64) { return }
+    wf(mut c, x0); wf(mut c, y0); wf(mut c, cx); wf(mut c, cy); wf(mut c, x1); wf(mut c, y1); wf(mut c, width); wc(mut c, col)
+}
+
+pub fn ring(mut c: CmdBuf, cx: f32, cy: f32, r: f32, width: f32, col: rw_core.Color) {
+    if !begin(mut c, .Ring, 0u8, 20u64) { return }
+    wf(mut c, cx); wf(mut c, cy); wf(mut c, r); wf(mut c, width); wc(mut c, col)
+}
+
+pub fn push_xform(mut c: CmdBuf, tx: f32, ty: f32, rot: f32, sx: f32, sy: f32) {
+    if !begin(mut c, .PushXform, 0u8, 20u64) { return }
+    wf(mut c, tx); wf(mut c, ty); wf(mut c, rot); wf(mut c, sx); wf(mut c, sy)
+}
+
+pub fn pop(mut c: CmdBuf) {
+    let _ = begin(mut c, .Pop, 0u8, 0u64)
+}
+
+pub fn cloud(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32, light: rw_core.Color, shade: rw_core.Color, shape: u8) {
+    if !begin(mut c, .Cloud, shape, 24u64) { return }
+    wf(mut c, x); wf(mut c, y); wf(mut c, w); wf(mut c, h); wc(mut c, light); wc(mut c, shade)
+}
+
+pub fn round_rect(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32, r: f32, col: rw_core.Color) {
+    if !begin(mut c, .RoundRect, 0u8, 24u64) { return }
+    wf(mut c, x); wf(mut c, y); wf(mut c, w); wf(mut c, h); wf(mut c, r); wc(mut c, col)
+}
+
+pub fn round_stroke(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, col: rw_core.Color) {
+    if !begin(mut c, .RoundStroke, 0u8, 28u64) { return }
+    wf(mut c, x); wf(mut c, y); wf(mut c, w); wf(mut c, h); wf(mut c, r); wf(mut c, width); wc(mut c, col)
+}
+
+pub fn text(mut c: CmdBuf, x: f32, y: f32, size: f32, weight: u8, col: rw_core.Color, s: str, align: u8) {
+    let n = s.len()
+    if n == 0u64 || n > 400u64 { return }
+    let payload = 17u64 + n
+    if !begin(mut c, .Text, align, payload) { return }
+    wf(mut c, x); wf(mut c, y); wf(mut c, size); wc(mut c, col)
+    rw_core.pack_u8(mut c.p, weight)
+    for i in 0..n {
+        rw_core.pack_u8(mut c.p, s.byte(i))
+    }
+}
+
+pub fn alpha_push(mut c: CmdBuf, a: f32) {
+    if !begin(mut c, .AlphaPush, 0u8, 4u64) { return }
+    wf(mut c, a)
+}
+
+pub fn alpha_pop(mut c: CmdBuf) {
+    let _ = begin(mut c, .AlphaPop, 0u8, 0u64)
+}
+
+pub fn arc(mut c: CmdBuf, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, width: f32, col: rw_core.Color) {
+    if !begin(mut c, .Arc, 0u8, 28u64) { return }
+    wf(mut c, cx); wf(mut c, cy); wf(mut c, r); wf(mut c, a0); wf(mut c, a1); wf(mut c, width); wc(mut c, col)
+}
+
+pub fn clip_push(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32) {
+    if !begin(mut c, .ClipPush, 0u8, 16u64) { return }
+    wf(mut c, x); wf(mut c, y); wf(mut c, w); wf(mut c, h)
+}
+
+pub fn clip_pop(mut c: CmdBuf) {
+    let _ = begin(mut c, .ClipPop, 0u8, 0u64)
+}

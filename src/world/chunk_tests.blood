@@ -1,0 +1,65 @@
+// owns: checks for chunk determinism, jumpable connectivity and the biome ring order
+// reads: rw_world (chunk, fixtures), rw_content (biomes)
+// writes: nothing
+// invariants: walking both directions across chunks never meets an unjumpable gap or hole
+namespace rw_world
+
+test "chunks are pure functions of seed and cx" {
+    let a = chunk_gen(42u64, 3i64)
+    let b = chunk_gen(42u64, 3i64)
+    assert a.n == b.n && a.biome == b.biome
+    for i in 0..a.n {
+        assert a.plats[i].x == b.plats[i].x && a.plats[i].y == b.plats[i].y && a.plats[i].w == b.plats[i].w
+    }
+    assert a.biome == rw_content.Biome.Shore
+    let c = chunk_gen(43u64, 3i64)
+    assert a.plats[1u64].x != c.plats[1u64].x || a.plats[1u64].w != c.plats[1u64].w
+}
+
+test "adjacent chunks connect with jumpable gaps and rises both ways" {
+    let mut_prev_valid = false
+    let mut_prev_x = 0.0
+    let mut_prev_right = 0.0
+    let mut_prev_y = 0.0
+    let mut_count = 0u64
+    for k in 0..9u64 {
+        let cx = k.to_i64() - 4i64
+        let ch = chunk_gen(7u64, cx)
+        assert ch.n > 0u64 && ch.n <= CHUNK_PLATS
+        for i in 0..ch.n {
+            let p = ch.plats[i]
+            assert p.w > 20.0
+            if mut_prev_valid {
+                let gap = p.x - mut_prev_right
+                let dy = rw_core.absf(p.y - mut_prev_y)
+                assert gap >= -0.01 && gap <= 60.0
+                assert dy <= 75.0
+            }
+            mut_prev_valid = true
+            mut_prev_x = p.x
+            mut_prev_right = p.x + p.w
+            mut_prev_y = p.y
+            mut_count += 1u64
+        }
+    }
+    let _ = mut_prev_x
+    assert mut_count > 40u64
+}
+
+test "home chunk carries the home platform at the origin" {
+    let home = chunk_gen(7u64, 0i64)
+    let mut_found = false
+    for i in 0..home.n {
+        let p = home.plats[i]
+        if p.home {
+            mut_found = true
+            assert p.x == -700.0 && p.y == 450.0 && p.w == 1600.0
+            assert p.x <= 80.0 && p.x + p.w >= 80.0
+        }
+    }
+    assert mut_found
+    assert home.biome == rw_content.Biome.City
+    assert chunk_gen(7u64, 1i64).biome == rw_content.Biome.Meadow
+    assert chunk_gen(7u64, -1i64).biome == rw_content.Biome.Aurora
+    assert chunk_gen(7u64, 5i64).biome == rw_content.Biome.City
+}

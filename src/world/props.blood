@@ -1,0 +1,111 @@
+// owns: deterministic per-platform biome props (shops, trees, cabins, huts, lodges, windmill, palms, pines)
+// reads: Platform rect + biome, rw_core.rng
+// writes: nothing
+// invariants: prop_at is pure; only the platform's own biome prop kinds appear; props avoid the camp spot
+namespace rw_world
+
+@derive(Copy, Eq)
+pub enum PropKind { CityShop, PlanterTree, BlossomTree, MeadowMill, AmberTree, GroveCabin, ShorePalm, BeachHut, SnowPine, SnowLodge }
+
+pub const MAX_PROPS: u64 = 4u64
+const MARGIN: f32 = 70.0
+const CAMP_CLEAR: f32 = 108.0
+const OPEN_CUTOFF: f32 = 0.46
+
+@derive(Copy)
+pub struct Prop {
+    present: bool
+    kind: PropKind
+    x: f32
+    scale: f32
+    seed: u64
+    variant: u64
+}
+
+pub fn is_building(k: PropKind) -> bool {
+    match k {
+        .CityShop | MeadowMill | GroveCabin | BeachHut | SnowLodge => true
+        .PlanterTree | BlossomTree | AmberTree | ShorePalm | SnowPine => false
+    }
+}
+
+priv fn prop_biome(k: PropKind) -> rw_content.Biome {
+    match k {
+        .CityShop | .PlanterTree => .City
+        .BlossomTree | .MeadowMill => .Meadow
+        .AmberTree | .GroveCabin => .Grove
+        .ShorePalm | .BeachHut => .Shore
+        .SnowPine | .SnowLodge => .Aurora
+    }
+}
+
+priv fn platform_seed(p: Platform) -> u64 {
+    std.f32.to_bits(p.x).to_u64() * 31u64
+        ^ (std.f32.to_bits(p.y).to_u64() << 1u64)
+        ^ (std.f32.to_bits(p.w).to_u64() << 2u64)
+        ^ (rw_content.biome_index(p.biome) * 131u64)
+        ^ 97u64
+}
+
+pub fn prop_count(p: Platform) -> u64 {
+    if p.w < 170.0 { return 0u64 }
+    let pseed = platform_seed(p)
+    if rw_core.hash01(pseed + 3u64) > OPEN_CUTOFF { return 0u64 }
+    let cap = if p.w < 340.0 { 1u64 } else if p.w < 620.0 { 2u64 } else if p.w < 980.0 { 3u64 } else { MAX_PROPS }
+    let roll = rw_core.hash01(pseed + 7u64)
+    let want = if roll < 0.46 { 1u64 } else if roll < 0.78 { 2u64 } else if roll < 0.93 { 3u64 } else { 4u64 }
+    if want > cap { cap } else { want }
+}
+
+priv fn pick_kind(b: rw_content.Biome, roll: f32, index: u64) -> PropKind {
+    match b {
+        .Meadow => if index == 0u64 && roll < 0.18 { .MeadowMill } else { .BlossomTree }
+        .Grove => if index == 0u64 && roll < 0.30 { .GroveCabin } else { .AmberTree }
+        .Shore => if index == 0u64 && roll < 0.32 { .BeachHut } else { .ShorePalm }
+        .Aurora => if index == 0u64 && roll < 0.32 { .SnowLodge } else { .SnowPine }
+        .City => if index == 0u64 && roll < 0.42 { .CityShop } else if index == 1u64 && roll < 0.16 { .CityShop } else { .PlanterTree }
+    }
+}
+
+pub fn prop_at(p: Platform, index: u64) -> Prop {
+    let none = Prop { present: false, kind: .PlanterTree, x: 0.0, scale: 1.0, seed: 0u64, variant: 0u64 }
+    let count = prop_count(p)
+    if index >= count { return none }
+    let span = p.w - MARGIN * 2.0
+    if span <= 0.0 { return none }
+    let pseed = platform_seed(p)
+    let anchor = pick_kind(p.biome, rw_core.hash01(pseed + 18u64), 0u64)
+    let extra = if is_building(anchor) { 58.0 } else { 0.0 }
+    let d1 = 34.0 + rw_core.hash01(pseed + 19u64) * 62.0 + extra
+    let d2 = 38.0 + rw_core.hash01(pseed + 23u64) * 66.0 + extra
+    let d3 = 30.0 + rw_core.hash01(pseed + 29u64) * 54.0
+    let side: f32 = if rw_core.hash01(pseed + 11u64) < 0.5 { -1.0 } else { 1.0 }
+    let pos_ext = if count >= 2u64 { d1 } else { 0.0 }
+    let neg_ext = if count >= 4u64 { d2 + d3 } else if count >= 3u64 { d2 } else { 0.0 }
+    let ext_l = if side > 0.0 { neg_ext } else { pos_ext }
+    let ext_r = if side > 0.0 { pos_ext } else { neg_ext }
+    let usable = span - ext_l - ext_r
+    if usable < 0.0 { return none }
+    let ax = MARGIN + ext_l + rw_core.hash01(pseed + 13u64) * usable
+    let local = if index == 0u64 { ax }
+        else if index == 1u64 { ax + side * d1 }
+        else if index == 2u64 { ax - side * d2 }
+        else { ax - side * (d2 + d3) }
+    if local < MARGIN || local > p.w - MARGIN { return none }
+    if p.camp_x >= 0.0 && rw_core.absf(local - p.camp_x) < CAMP_CLEAR { return none }
+    let seed = pseed + index * 211u64 + 13u64
+    let roll = rw_core.hash01(seed + 5u64)
+    let kind = pick_kind(p.biome, roll, index)
+    let sv = rw_core.hash01(seed + 9u64)
+    let scale = if kind == .MeadowMill {
+        1.10 + sv * 0.28
+    } else if is_building(kind) {
+        1.28 + sv * 0.34
+    } else if index == 0u64 {
+        0.62 + sv * 0.72
+    } else {
+        0.46 + sv * 0.58
+    }
+    let variant = (rw_core.hash01(seed + 17u64) * 3.0).to_u64() % 3u64
+    Prop { present: true, kind, x: p.x + local, scale, seed, variant }
+}

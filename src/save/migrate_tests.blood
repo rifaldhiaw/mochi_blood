@@ -1,0 +1,23 @@
+// owns: checks for legacy profile migration and pass-through of current versions
+// reads: rw_save (migrate, profile)
+// writes: nothing
+// invariants: a v1 profile passes through unchanged; legacy words become a v1 profile
+namespace rw_save
+
+test "current profiles pass through migration unchanged" {
+    let p = Profile {}
+    let q = migrate_profile(move p)
+    assert q.version == PROFILE_VERSION && !q.has_nest && q.kept == 0u32
+}
+
+test "legacy shorts and full word arrays migrate safely" {
+    let empty: Vec<f32> = []
+    let a = from_legacy_words(empty)
+    assert a.version == PROFILE_VERSION && a.places == 0u32
+    let words = Vec.with_capacity<f32>(62u64)
+    for i in 0..62u64 {
+        if i == 54u64 { words.push(1600.0) } else if i == 57u64 { words.push(2.0) } else { words.push(0.0) }
+    }
+    let b = from_legacy_words(words)
+    assert b.has_nest && b.nest_plat_w == 1600.0 && b.kept == 2u32
+}

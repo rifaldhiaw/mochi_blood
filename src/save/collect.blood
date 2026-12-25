@@ -1,0 +1,112 @@
+// owns: Mochi's keepsake book state: first-time flags per category (typed enums), unread ping, flash timer
+// reads: rw_content kinds (SpotKind, CreatureKind, Biome, ItemKind)
+// writes: Collect passed `mut`
+// invariants: each first is recorded once; counts derive from masks; total_count never decreases
+namespace rw_save
+
+pub const PLACE_TOTAL: u64 = 7u64
+pub const CREATURE_TOTAL: u64 = 5u64
+pub const SNACK_TOTAL: u64 = 5u64
+pub const TOY_TOTAL: u64 = 6u64
+
+@derive(Copy, Eq)
+pub enum CollectCat { Places, Creatures, Snacks, Toys }
+
+@derive(Copy)
+pub struct Collect {
+    places: u32
+    creatures: u32
+    snacks: u32
+    toys: u32
+    fresh: bool
+    flash: f32
+}
+
+pub fn collect_new() -> Collect {
+    Collect { places: 0u32, creatures: 0u32, snacks: 0u32, toys: 0u32, fresh: false, flash: 0.0 }
+}
+
+priv fn mark_new(mut c: Collect) {
+    c.fresh = true
+    c.flash = 2.4
+}
+
+pub fn note_place(mut c: Collect, k: rw_content.SpotKind) -> bool {
+    let bit = 1u32 << rw_content.spot_index(k).to_u32()
+    if (c.places & bit) != 0u32 { return false }
+    c.places |= bit
+    mark_new(mut c)
+    true
+}
+
+pub fn note_creature(mut c: Collect, k: rw_content.CreatureKind) -> bool {
+    let bit = 1u32 << rw_content.creature_index(k).to_u32()
+    if (c.creatures & bit) != 0u32 { return false }
+    c.creatures |= bit
+    mark_new(mut c)
+    true
+}
+
+pub fn note_snack(mut c: Collect, b: rw_content.Biome) -> bool {
+    let bit = 1u32 << rw_content.biome_index(b).to_u32()
+    if (c.snacks & bit) != 0u32 { return false }
+    c.snacks |= bit
+    mark_new(mut c)
+    true
+}
+
+pub fn note_item(mut c: Collect, k: rw_content.ItemKind) -> bool {
+    let bit = 1u32 << rw_content.item_index(k).to_u32()
+    if (c.toys & bit) != 0u32 { return false }
+    c.toys |= bit
+    mark_new(mut c)
+    true
+}
+
+pub fn mask_of(c: Collect, cat: CollectCat) -> u32 {
+    match cat {
+        .Places => c.places
+        .Creatures => c.creatures
+        .Snacks => c.snacks
+        .Toys => c.toys
+    }
+}
+
+pub fn total_of(cat: CollectCat) -> u64 {
+    match cat {
+        .Places => PLACE_TOTAL
+        .Creatures => CREATURE_TOTAL
+        .Snacks => SNACK_TOTAL
+        .Toys => TOY_TOTAL
+    }
+}
+
+pub fn count_bits(mask: u32, total: u64) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..total {
+        if (mask & (1u32 << i.to_u32())) != 0u32 { n += 1u64 }
+    }
+    n
+}
+
+pub fn count_of(c: Collect, cat: CollectCat) -> u64 {
+    count_bits(mask_of(c, cat), total_of(cat))
+}
+
+pub fn total_count(c: Collect) -> u64 {
+    count_of(c, .Places) + count_of(c, .Creatures) + count_of(c, .Snacks) + count_of(c, .Toys)
+}
+
+pub fn has_new(c: Collect) -> bool { c.fresh }
+
+pub fn clear_new(mut c: Collect) { c.fresh = false }
+
+priv fn flash_of(c: Collect) -> f32 { c.flash }
+
+pub fn tick_collect(mut c: Collect, dt: f32) {
+    if c.flash > 0.0 { c.flash = rw_core.maxf(0.0, c.flash - dt) }
+}
+
+pub fn collect_from_masks(places: u32, creatures: u32, snacks: u32, toys: u32) -> Collect {
+    Collect { places, creatures, snacks, toys, fresh: false, flash: 0.0 }
+}

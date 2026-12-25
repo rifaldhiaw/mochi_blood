@@ -1,0 +1,90 @@
+// owns: sound tray panel: three channel cards (Music, Ambience, Effects) with note/breeze/bell glyphs, on/off switches, volume sliders and focusable toggle/slider regions
+// reads: rw_audio.AudioState, rw_ui theme/widgets
+// writes: CmdBuf and Regions passed `mut`
+// invariants: each channel has a focusable toggle region and a draggable slider region
+namespace rw_ui
+
+priv fn snd_note(mut c: rw_render.CmdBuf, cx: f32, cy: f32, s: f32, col: rw_core.Color) {
+    rw_render.ellipse(mut c, cx - 1.8 * s, cy + 2.6 * s, 2.5 * s, 2.0 * s, col)
+    rw_render.line(mut c, cx + 0.5 * s, cy + 2.4 * s, cx + 0.5 * s, cy - 4.6 * s, 1.7 * s, col)
+    rw_render.quad(mut c, cx + 0.5 * s, cy - 4.6 * s, cx + 4.2 * s, cy - 3.4 * s, cx + 2.6 * s, cy - 0.4 * s, 1.6 * s, rw_core.with_a(col, 0.90))
+}
+
+priv fn snd_breeze(mut c: rw_render.CmdBuf, cx: f32, cy: f32, s: f32, col: rw_core.Color) {
+    rw_render.quad(mut c, cx - 4.0 * s, cy + 1.2 * s, cx - 1.8 * s, cy - 2.8 * s, cx + 0.2 * s, cy + 0.2 * s, 1.5 * s, col)
+    rw_render.quad(mut c, cx + 0.2 * s, cy + 0.2 * s, cx + 2.0 * s, cy + 2.8 * s, cx + 4.2 * s, cy - 1.4 * s, 1.5 * s, col)
+}
+
+priv fn snd_bell(mut c: rw_render.CmdBuf, cx: f32, cy: f32, s: f32, col: rw_core.Color) {
+    rw_render.circle(mut c, cx, cy - 1.0 * s, 3.3 * s, col)
+    rw_render.round_rect(mut c, cx - 3.9 * s, cy + 0.6 * s, 7.8 * s, 2.9 * s, 1.45 * s, col)
+    rw_render.circle(mut c, cx, cy + 4.0 * s, 1.15 * s, rw_core.with_a(col, 0.92))
+}
+
+priv fn snd_switch(mut c: rw_render.CmdBuf, r: rw_core.Rect, on: bool, t: Theme) {
+    let rad = r.h * 0.5
+    if on {
+        let on_col = rw_core.mix(rw_core.rgb(0.55, 0.86, 0.74), t.accent, t.day * 0.65)
+        rw_render.round_rect(mut c, r.x, r.y, r.w, r.h, rad, rw_core.with_a(on_col, 0.88))
+        rw_render.round_stroke(mut c, r.x, r.y, r.w, r.h, rad, 1.2, rw_core.rgba(1.0, 0.97, 0.93, 0.30))
+        rw_render.circle(mut c, r.x + r.w - rad, r.y + rad, rad - 3.6, rw_core.rgba(1.0, 0.985, 0.95, 0.96))
+    } else {
+        let off_a = 0.86 - 0.56 * t.day
+        let track = rw_core.mix(rw_core.rgb(0.04, 0.034, 0.072), rw_core.rgb(0.235, 0.265, 0.375), t.day)
+        let knob = rw_core.mix(rw_core.rgb(0.84, 0.82, 0.90), rw_core.rgb(1.0, 1.0, 1.0), t.day)
+        rw_render.round_rect(mut c, r.x, r.y, r.w, r.h, rad, rw_core.rgba(track.r, track.g, track.b, off_a))
+        rw_render.round_stroke(mut c, r.x, r.y, r.w, r.h, rad, 1.2, rw_core.with_a(t.ink, 0.14))
+        rw_render.circle(mut c, r.x + rad, r.y + rad, rad - 3.6, rw_core.rgba(knob.r, knob.g, knob.b, 0.62 + 0.33 * t.day))
+    }
+}
+
+priv fn snd_card(mut c: rw_render.CmdBuf, r: rw_core.Rect, t: Theme, alpha: f32) {
+    let bg = rw_core.mix(rw_core.rgba(0.040, 0.034, 0.072, 0.50), rw_core.rgba(0.235, 0.265, 0.375, 0.18), t.day)
+    rw_render.round_rect(mut c, r.x, r.y, r.w, r.h, 16.0, rw_core.fade(bg, alpha))
+    rw_render.round_stroke(mut c, r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, 15.5, 1.0, rw_core.with_a(t.ink, 0.09 * alpha))
+}
+
+pub fn draw_sound(mut c: rw_render.CmdBuf, mut regions: Regions, tray: rw_core.Rect, t: Theme, audio: rw_audio.AudioState, alpha: f32) {
+    let _ = regions_push(mut regions, .PanelPlate, .Noop, tray, false)
+    rw_render.alpha_push(mut c, alpha)
+    panel_glass(mut c, tray, 18.0, t, 1.0)
+    let chans: [SoundChannel; 3] = [.Music, .Ambience, .Sfx]
+    for i in 0..3u64 {
+        let ch = chans[i]
+        let c0 = sound_row_rect(tray, i)
+        let on = rw_audio.channel_on(audio, ch)
+        let vol = rw_audio.channel_vol(audio, ch)
+        snd_card(mut c, c0, t, alpha)
+        let ink_a = if on && audio.master_on { 0.94 } else { 0.45 }
+        let ink = rw_core.with_a(t.ink, ink_a)
+        if ch == .Music {
+            snd_note(mut c, c0.x + 22.0, c0.y + 18.0, 0.95, ink)
+        } else if ch == .Ambience {
+            snd_breeze(mut c, c0.x + 22.0, c0.y + 18.0, 0.95, ink)
+        } else {
+            snd_bell(mut c, c0.x + 22.0, c0.y + 17.0, 0.95, ink)
+        }
+        let label = if ch == .Music { "Music" } else if ch == .Ambience { "Ambience" } else { "Effects" }
+        rw_render.text(mut c, c0.x + 38.0, c0.y + 12.0, 11.0, 2u8, rw_core.with_a(t.ink, ink_a), label, 0u8)
+        let sw = rw_core.rect(c0.x + c0.w - 54.0, c0.y + 7.0, 42.0, 20.0)
+        snd_switch(mut c, sw, on, t)
+        let _ = regions_push(mut regions, .SoundToggle(ch), .ToggleSound(ch), sw, true)
+        let sx = c0.x + 12.0
+        let swid = c0.w - 24.0
+        let scy = c0.y + 42.0
+        let dim = if audio.master_on && on { 1.0 } else { 0.42 }
+        let track = rw_core.mix(rw_core.rgba(0.040, 0.034, 0.072, 0.62), rw_core.rgba(0.235, 0.265, 0.375, 0.22), t.day)
+        rw_render.round_rect(mut c, sx, scy - 3.0, swid, 6.0, 3.0, rw_core.fade(track, alpha))
+        let fill_w = swid * rw_core.clamp01(vol)
+        if fill_w > 1.0 {
+            rw_render.round_rect(mut c, sx, scy - 3.0, fill_w, 6.0, 3.0, rw_core.fade(rw_core.with_a(t.accent, 0.88), dim * alpha))
+        }
+        let kx = sx + fill_w
+        rw_render.circle(mut c, kx, scy, 8.2, rw_core.rgba(1.0, 0.985, 0.95, (if audio.master_on && on { 0.97 } else { 0.60 }) * alpha))
+        if t.day > 0.2 {
+            rw_render.ring(mut c, kx, scy, 8.2, 1.2, rw_core.with_a(t.ink, 0.20 * t.day * alpha))
+        }
+        let _ = regions_push_slider(mut regions, .SoundSlider(ch), rw_core.rect(sx - 8.0, scy - 12.0, swid + 16.0, 24.0), ch)
+    }
+    rw_render.alpha_pop(mut c)
+}

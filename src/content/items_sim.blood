@@ -1,0 +1,367 @@
+// owns: item motion and ambient spawns (moths, ball bounce, berries/feathers/treats/forage falling, leaf piles, biome forage)
+// reads: Items, platforms slice, biome, rng streams in Items
+// writes: Items vectors (bounded by capacities), returns CueList for bounce/nudge/rustle
+// invariants: spawned counts stay within vector capacities (zero heap alloc)
+namespace rw_content
+
+priv fn surface_hit(platforms: [rw_world.Platform], x: f32, y_from: f32, y_to: f32, half: f32) -> (bool, f32) {
+    for plat in platforms {
+        if x >= plat.x && x <= plat.x + plat.w {
+            if y_from + half <= plat.y + 0.5 && y_to + half >= plat.y {
+                return (true, plat.y - half)
+            }
+        }
+    }
+    (false, y_to)
+}
+
+pub fn update_items(mut items: Items, p: rw_player.Player, dt: f32, time: f32, platforms: [rw_world.Platform], ground_y: f32, biome: Biome) -> CueList {
+    let cues = cues_empty()
+    update_moths(mut items.moths, p, dt, time)
+    update_berries(mut items.berries, dt, platforms, ground_y)
+    update_balls(mut items.balls, p, dt, platforms, ground_y, mut cues)
+    update_feathers(mut items.feathers, dt, platforms, ground_y)
+    nudge_feathers(mut items.feathers, p)
+    update_treats(mut items.treats, dt, platforms, ground_y)
+    update_forage(mut items.forage, p, dt, platforms, ground_y)
+    spawn_forage(mut items, biome, p, dt, platforms)
+    update_piles(mut items.piles, p, dt, platforms, ground_y)
+    spawn_piles(mut items, biome, p, dt, platforms)
+    cues
+}
+
+priv fn update_moths(mut moths: Vec<Moth>, p: rw_player.Player, dt: f32, time: f32) {
+    for m in mut moths {
+        let off_x = std.f32.sin(time * 0.3 + m.wiggle_phase) * (120.0 + m.base_offset)
+        let off_y = -80.0 + std.f32.cos(time * 0.5 + m.wiggle_phase) * (60.0 + m.base_offset)
+        let tx = p.x + off_x - p.vx * 0.2
+        let ty = p.y + off_y
+        let dx = tx - m.x
+        let dy = ty - m.y
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        if dist > 5.0 {
+            let speed = rw_core.clampf(dist * 2.0, 10.0, 300.0)
+            m.vx += (dx / dist) * speed * dt
+            m.vy += (dy / dist) * speed * dt
+        }
+        m.vx *= 0.92
+        m.vy *= 0.92
+        m.x += m.vx * dt + std.f32.sin(time * 15.0 + m.wiggle_phase) * 15.0 * dt
+        m.y += m.vy * dt + std.f32.cos(time * 22.0 + m.wiggle_phase) * 15.0 * dt
+    }
+}
+
+priv fn update_berries(mut berries: Vec<Berry>, dt: f32, platforms: [rw_world.Platform], ground_y: f32) {
+    let mut_i = berries.len()
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let b = berries[mut_i]
+        let life = b.life - dt
+        if life <= 0.0 {
+            let _ = berries.try_remove(mut_i)
+            continue
+        }
+        if b.on_ground {
+            berries[mut_i].life = life
+            continue
+        }
+        let nvy = b.vy + 800.0 * dt
+        let ny = b.y + nvy * dt
+        let hit = surface_hit(platforms, b.x, b.y, ny, 6.0)
+        let abyssal = b.abyssal || ny > ground_y + 100.0
+        if ny > ground_y + 800.0 {
+            let _ = berries.try_remove(mut_i)
+            continue
+        }
+        berries[mut_i] = Berry {
+            x: b.x
+            y: if hit.0 { hit.1 } else { ny }
+            vy: if hit.0 { 0.0 } else { nvy }
+            life
+            on_ground: hit.0
+            abyssal: if hit.0 { false } else { abyssal }
+        }
+    }
+}
+
+priv fn ball_supported(x: f32, y: f32, platforms: [rw_world.Platform]) -> bool {
+    for plat in platforms {
+        if x >= plat.x && x <= plat.x + plat.w && rw_core.absf((y + 10.0) - plat.y) < 1.5 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn update_balls(mut balls: Vec<Ball>, p: rw_player.Player, dt: f32, platforms: [rw_world.Platform], ground_y: f32, mut cues: CueList) {
+    let mut_i = balls.len()
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let b = balls[mut_i]
+        let life = b.life - dt
+        if life <= 0.0 || b.y > ground_y + 800.0 {
+            let _ = balls.try_remove(mut_i)
+            continue
+        }
+        let nvx = b.vx
+        let nvy = b.vy
+        let nx = b.x
+        let ny = b.y
+        let on_ground = b.on_ground
+        if on_ground {
+            nvx *= 0.92
+            if rw_core.absf(nvx) < 1.0 { nvx = 0.0 }
+            nx += nvx * dt
+            nvy = 0.0
+            if !ball_supported(nx, ny, platforms) { on_ground = false }
+        } else {
+            nvy += 800.0 * dt
+            nx += nvx * dt
+            ny += nvy * dt
+            for plat in platforms {
+                if nx >= plat.x && nx <= plat.x + plat.w {
+                    if b.y + 10.0 <= plat.y + 0.5 && ny + 10.0 >= plat.y && nvy > 0.0 {
+                        if nvy > 120.0 { cue_push(mut cues, .BallBounce) }
+                        ny = plat.y - 10.0
+                        nvy = -nvy * 0.8
+                        if rw_core.absf(nvy) < 50.0 {
+                            nvy = 0.0
+                            on_ground = true
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        let cool = rw_core.maxf(0.0, b.nudge_cool - dt)
+        let ncool = cool
+        let dx = nx - p.x
+        let dy = ny - p.y
+        if dx * dx + dy * dy < 30.0 * 30.0 && cool <= 0.0 {
+            nvx += dx * 5.0
+            nvy -= 100.0
+            on_ground = false
+            ncool = 0.25
+            cue_push(mut cues, .BallNudge)
+        }
+        balls[mut_i] = Ball { x: nx, y: ny, vx: nvx, vy: nvy, life, on_ground, nudge_cool: ncool }
+    }
+}
+
+priv fn update_feathers(mut feathers: Vec<Feather>, dt: f32, platforms: [rw_world.Platform], ground_y: f32) {
+    let mut_i = feathers.len()
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let f = feathers[mut_i]
+        let life = f.life - dt
+        if life <= 0.0 || f.y > ground_y + 800.0 {
+            let _ = feathers.try_remove(mut_i)
+            continue
+        }
+        let phase = f.phase + dt * 3.2
+        if f.on_ground {
+            feathers[mut_i] = Feather { x: f.x, y: f.y, vx: 0.0, vy: 0.0, life, on_ground: true, phase }
+            continue
+        }
+        let nvy = std.f32.min(f.vy + 150.0 * dt, 72.0)
+        let nvx = f.vx * 0.97
+        let sway = std.f32.sin(phase) * 34.0
+        let nx = f.x + (nvx + sway) * dt
+        let ny = f.y + nvy * dt
+        let hit = surface_hit(platforms, nx, f.y, ny, 5.0)
+        feathers[mut_i] = Feather { x: nx, y: if hit.0 { hit.1 } else { ny }, vx: if hit.0 { 0.0 } else { nvx }, vy: if hit.0 { 0.0 } else { nvy }, life, on_ground: hit.0, phase }
+    }
+}
+
+priv fn nudge_feathers(mut feathers: Vec<Feather>, p: rw_player.Player) {
+    for f in mut feathers {
+        if f.on_ground {
+            let dx = f.x - p.x
+            let dy = f.y - p.y
+            if dx * dx + dy * dy < 30.0 * 30.0 {
+                f.on_ground = false
+                f.vy = -170.0
+                f.vx = dx * 2.6
+                f.phase = f.phase + 0.4
+            }
+        }
+    }
+}
+
+priv fn update_treats(mut treats: Vec<Treat>, dt: f32, platforms: [rw_world.Platform], ground_y: f32) {
+    let mut_i = treats.len()
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let t = treats[mut_i]
+        let life = t.life - dt
+        if life <= 0.0 || t.y > ground_y + 800.0 {
+            let _ = treats.try_remove(mut_i)
+            continue
+        }
+        if t.on_ground {
+            treats[mut_i].life = life
+            continue
+        }
+        let nvy = t.vy + 800.0 * dt
+        let ny = t.y + nvy * dt
+        let hit = surface_hit(platforms, t.x, t.y, ny, 6.0)
+        treats[mut_i] = Treat { x: t.x, y: if hit.0 { hit.1 } else { ny }, vy: if hit.0 { 0.0 } else { nvy }, life, on_ground: hit.0 }
+    }
+}
+
+priv fn update_forage(mut forage: Vec<Forage>, p: rw_player.Player, dt: f32, platforms: [rw_world.Platform], ground_y: f32) {
+    let mut_i = forage.len()
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let f = forage[mut_i]
+        let life = f.life - dt
+        let far = rw_core.absf(f.x - p.x) > 1900.0
+        if life <= 0.0 || far || f.y > ground_y + 800.0 {
+            let _ = forage.try_remove(mut_i)
+            continue
+        }
+        if f.on_ground {
+            forage[mut_i].life = life
+            continue
+        }
+        let nvy = f.vy + 800.0 * dt
+        let ny = f.y + nvy * dt
+        let hit = surface_hit(platforms, f.x, f.y, ny, 5.0)
+        forage[mut_i] = Forage { x: f.x, y: if hit.0 { hit.1 } else { ny }, vy: if hit.0 { 0.0 } else { nvy }, life, on_ground: hit.0, biome: f.biome }
+    }
+}
+
+priv fn spawn_forage(mut items: Items, biome: Biome, p: rw_player.Player, dt: f32, platforms: [rw_world.Platform]) {
+    items.forage_timer -= dt
+    if items.forage_timer > 0.0 { return }
+    if items.forage.len() >= CAP_FORAGE {
+        items.forage_timer = 1.5
+        return
+    }
+    let want = rw_core.rng_int(mut items.forage_rng, 4u64)
+    let seen: u64 = 0u64
+    let picked = false
+    let px0: f32 = 0.0
+    let py0: f32 = 0.0
+    let pw0: f32 = 0.0
+    for plat in platforms {
+        if picked { continue }
+        if plat.w < 200.0 { continue }
+        if plat.x + plat.w < p.x - 820.0 || plat.x > p.x + 820.0 { continue }
+        if plat.y < p.y - 460.0 || plat.y > p.y + 380.0 { continue }
+        if seen == want {
+            picked = true
+            px0 = plat.x
+            py0 = plat.y
+            pw0 = plat.w
+        } else {
+            seen += 1u64
+        }
+    }
+    if !picked {
+        items.forage_timer = 1.2
+        return
+    }
+    let x = rw_core.rng_range(mut items.forage_rng, px0 + 46.0, px0 + pw0 - 46.0)
+    items.forage.push(Forage { x, y: py0 - 44.0, vy: 0.0, life: 18.0, on_ground: false, biome })
+    items.forage_timer = 4.5 + rw_core.rng_range(mut items.forage_rng, 0.0, 3.8)
+}
+
+priv fn update_piles(mut piles: Vec<Pile>, p: rw_player.Player, dt: f32, platforms: [rw_world.Platform], ground_y: f32) {
+    let mut_i = piles.len()
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let pl = piles[mut_i]
+        let scatter = if pl.scatter > 0.0 { pl.scatter + dt } else { 0.0 }
+        let life = pl.life - dt
+        let far = rw_core.absf(pl.x - p.x) > 1900.0
+        if scatter > PILE_BURST_TIME || life <= 0.0 || far || pl.y > ground_y + 800.0 {
+            let _ = piles.try_remove(mut_i)
+            continue
+        }
+        if scatter > 0.0 || pl.on_ground {
+            piles[mut_i].life = life
+            piles[mut_i].scatter = scatter
+            continue
+        }
+        let nvy = pl.vy + 800.0 * dt
+        let ny = pl.y + nvy * dt
+        let hit = surface_hit(platforms, pl.x, pl.y, ny, 5.0)
+        piles[mut_i] = Pile { x: pl.x, y: if hit.0 { hit.1 } else { ny }, vy: if hit.0 { 0.0 } else { nvy }, life, on_ground: hit.0, biome: pl.biome, scatter: 0.0, seed: pl.seed }
+    }
+}
+
+priv fn spawn_piles(mut items: Items, biome: Biome, p: rw_player.Player, dt: f32, platforms: [rw_world.Platform]) {
+    items.pile_timer -= dt
+    if items.pile_timer > 0.0 { return }
+    if items.piles.len() >= CAP_PILES {
+        items.pile_timer = 1.5
+        return
+    }
+    let picked = false
+    let px0: f32 = 0.0
+    let py0: f32 = 0.0
+    let pw0: f32 = 0.0
+    let best_score: f32 = 1000000.0
+    let feet = p.y + rw_player.HITBOX_HALF
+    for plat in platforms {
+        if plat.w < 240.0 { continue }
+        let dy = rw_core.absf(plat.y - feet)
+        if dy > 220.0 { continue }
+        let dx = if p.x < plat.x { plat.x - p.x } else if p.x > plat.x + plat.w { p.x - (plat.x + plat.w) } else { 0.0 }
+        if dx > 520.0 { continue }
+        let score = dx + dy * 0.45
+        if score < best_score {
+            best_score = score
+            picked = true
+            px0 = plat.x
+            py0 = plat.y
+            pw0 = plat.w
+        }
+    }
+    if !picked {
+        items.pile_timer = 1.5
+        return
+    }
+    let roll = rw_core.rng_f32(mut items.pile_rng)
+    let side = if roll < 0.5 { -1.0 } else { 1.0 }
+    let xr = if side < 0.0 {
+        rw_core.rng_range(mut items.pile_rng, px0 + 40.0, px0 + pw0 * 0.5)
+    } else {
+        rw_core.rng_range(mut items.pile_rng, px0 + pw0 * 0.5, px0 + pw0 - 40.0)
+    }
+    let x = rw_core.rng_range(mut items.pile_rng, px0 + 40.0, px0 + pw0 - 40.0)
+    let offscreen: f32 = 540.0 + rw_core.rng_range(mut items.pile_rng, 0.0, 180.0)
+    let fx = if rw_core.absf(x - p.x) < 160.0 {
+        let cand = x + side * offscreen
+        if cand >= px0 + 36.0 && cand <= px0 + pw0 - 36.0 { cand } else { xr }
+    } else {
+        x
+    }
+    let seed = rw_core.rng_u64(mut items.pile_rng)
+    items.piles.push(pile_new(fx, py0 - 120.0, biome, seed))
+    items.pile_timer = 11.0 + rw_core.rng_range(mut items.pile_rng, 0.0, 7.0)
+}
+
+pub fn nearest_pile(items: Items, px: f32, py: f32) -> (bool, f32, f32) {
+    let mut_i = items.piles.len()
+    let mut_found = false
+    let bx: f32 = 0.0
+    let by: f32 = 0.0
+    let best_d: f32 = 1000000000.0
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let p = items.piles[mut_i]
+        if p.scatter > 0.0 { continue }
+        let dx = p.x - px
+        let dy = p.y - py
+        let d = dx * dx + dy * dy
+        if d < best_d {
+            best_d = d
+            mut_found = true
+            bx = p.x
+            by = p.y
+        }
+    }
+    (mut_found, bx, by)
+}

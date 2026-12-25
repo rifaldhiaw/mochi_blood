@@ -1,0 +1,155 @@
+// owns: one-shot audio outbox (typed SfxId events with pan/gain), settings toggles/volumes, packed event output, audio ABI bits
+// reads: rw_content.cues (SfxId, CueList, sfx_code, sfx_gain)
+// writes: AudioState passed `mut`; take_packed writes bytes into out
+// invariants: at most OUT_CAP events per frame; packed event is 12 bytes LE (u32 code, f32 pan, f32 gain)
+namespace rw_audio
+
+pub const OUT_CAP: u64 = 16u64
+pub const AUDIO_EVENT_BYTES: u64 = 12u64
+
+@derive(Copy)
+pub struct AudioEvent {
+    id: rw_content.SfxId
+    pan: f32
+    gain: f32
+}
+
+pub struct AudioState {
+    master_on: bool
+    ambience_on: bool
+    sfx_on: bool
+    music_on: bool
+    ambience_vol: f32
+    sfx_vol: f32
+    music_vol: f32
+    events: [AudioEvent; 16]
+    n: u64
+}
+
+pub fn audio_new() -> AudioState {
+    let e = AudioEvent { id: .UiTap, pan: 0.0, gain: 1.0 }
+    AudioState {
+        master_on: true
+        ambience_on: true
+        sfx_on: true
+        music_on: true
+        ambience_vol: 1.0
+        sfx_vol: 1.0
+        music_vol: 0.7
+        events: [e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e]
+        n: 0u64
+    }
+}
+
+pub fn push_at(mut a: AudioState, id: rw_content.SfxId, world_x: f32, cam_x: f32) {
+    if a.n >= OUT_CAP { return }
+    let pan = rw_core.clampf((world_x - cam_x) / 520.0, -1.0, 1.0)
+    a.events[a.n] = AudioEvent { id, pan, gain: rw_content.sfx_gain(id) }
+    a.n += 1u64
+}
+
+pub fn push_cue(mut a: AudioState, id: rw_content.SfxId) {
+    if a.n >= OUT_CAP { return }
+    a.events[a.n] = AudioEvent { id, pan: 0.0, gain: rw_content.sfx_gain(id) }
+    a.n += 1u64
+}
+
+pub fn push_cues(mut a: AudioState, cues: rw_content.CueList) {
+    for i in 0..cues.n {
+        push_cue(mut a, cues.ids[i])
+    }
+}
+
+pub fn toggle_channel(mut a: AudioState, ch: rw_ui.SoundChannel) {
+    match ch {
+        .Ambience => { a.ambience_on = !a.ambience_on }
+        .Sfx => { a.sfx_on = !a.sfx_on }
+        .Music => { a.music_on = !a.music_on }
+    }
+}
+
+pub fn set_volume(mut a: AudioState, ch: rw_ui.SoundChannel, v: f32) {
+    let vol = rw_core.clamp01(v)
+    match ch {
+        .Ambience => { a.ambience_vol = vol }
+        .Sfx => { a.sfx_vol = vol }
+        .Music => { a.music_vol = vol }
+    }
+}
+
+pub fn toggle_master(mut a: AudioState) {
+    a.master_on = !a.master_on
+}
+
+pub fn channel_on(a: AudioState, ch: rw_ui.SoundChannel) -> bool {
+    match ch {
+        .Ambience => a.ambience_on
+        .Sfx => a.sfx_on
+        .Music => a.music_on
+    }
+}
+
+pub fn channel_vol(a: AudioState, ch: rw_ui.SoundChannel) -> f32 {
+    match ch {
+        .Ambience => a.ambience_vol
+        .Sfx => a.sfx_vol
+        .Music => a.music_vol
+    }
+}
+
+fn byte_of(v: f32) -> u32 {
+    (rw_core.clamp01(v) * 255.0 + 0.5).to_u32() & 255u32
+}
+
+// Audio mix bits (documented in protocol.generated.js):
+// bit0 master, bit1 ambience, bit2 sfx, bit3 music, bits4..11 ambience vol, bits12..19 sfx vol, bits20..27 music vol.
+pub fn audio_bits(a: AudioState) -> u32 {
+    let mut_b: u32 = 0u32
+    if a.master_on { mut_b |= 1u32 }
+    if a.ambience_on { mut_b |= 2u32 }
+    if a.sfx_on { mut_b |= 4u32 }
+    if a.music_on { mut_b |= 8u32 }
+    mut_b |= byte_of(a.ambience_vol) << 4u32
+    mut_b |= byte_of(a.sfx_vol) << 12u32
+    mut_b |= byte_of(a.music_vol) << 20u32
+    mut_b
+}
+
+// Scene bits: bits0..2 biome index, bits3..5 period index, bit6 night, bit7 watch.
+pub fn audio_scene_bits(biome: rw_content.Biome, period: rw_content.Period, watch: bool) -> u32 {
+    let mut_b: u32 = rw_content.biome_index(biome).to_u32() & 7u32
+    mut_b |= (rw_content.period_index(period).to_u32() & 7u32) << 3u32
+    if rw_content.is_night(period) { mut_b |= 64u32 }
+    if watch { mut_b |= 128u32 }
+    mut_b
+}
+
+// Writes packed events into out and clears the outbox; returns bytes written.
+pub fn take_packed(mut a: AudioState, mut out: [u8]) -> u64 {
+    let mut_n = a.n
+    a.n = 0u64
+    if mut_n == 0u64 { return 0u64 }
+    let cap = out.len() / AUDIO_EVENT_BYTES
+    if mut_n > cap { mut_n = cap }
+    let mut_at: u64 = 0u64
+    for i in 0..mut_n {
+        let e = a.events[i]
+        let code = rw_content.sfx_code(e.id)
+        out[mut_at] = (code & 255u32).to_u8()
+        out[mut_at + 1u64] = ((code >> 8u32) & 255u32).to_u8()
+        out[mut_at + 2u64] = 0u8
+        out[mut_at + 3u64] = 0u8
+        write_f32(mut out, mut_at + 4u64, e.pan)
+        write_f32(mut out, mut_at + 8u64, e.gain)
+        mut_at += AUDIO_EVENT_BYTES
+    }
+    mut_at
+}
+
+priv fn write_f32(mut out: [u8], at: u64, v: f32) {
+    let b = std.f32.to_bits(v)
+    out[at] = (b & 255u32).to_u8()
+    out[at + 1u64] = ((b >> 8u32) & 255u32).to_u8()
+    out[at + 2u64] = ((b >> 16u32) & 255u32).to_u8()
+    out[at + 3u64] = ((b >> 24u32) & 255u32).to_u8()
+}

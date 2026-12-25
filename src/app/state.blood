@@ -1,0 +1,222 @@
+// owns: root Game struct (subsystem structs only), new_game/reset, home setup, profile adapters, deterministic state_hash
+// reads: all rw_* subsystems
+// writes: Game passed `mut`; new_game creates a fresh game
+// invariants: root holds only subsystem values; state_hash is a deterministic digest of gameplay state
+namespace rw_app
+
+pub const FIXED_SEED: u64 = 0x123456789ABCDEFu64
+pub const LOGICAL_W: f32 = 960.0
+pub const LOGICAL_H: f32 = 600.0
+pub const FIXED_DT: f32 = 1.0 / 60.0
+pub const DRAW_CAP: u64 = 131072u64
+
+pub struct Game {
+    seed: u64
+    clock: Clock
+    world: rw_world.World
+    player: rw_player.Player
+    pet: rw_pet.Pet
+    fx: rw_player.Fx
+    camera: rw_player.Camera
+    device: rw_host.Device
+    items: rw_content.Items
+    creatures: rw_content.Creatures
+    spots: rw_world.Book
+    wish: rw_content.Wish
+    progress: rw_save.Progress
+    ui: rw_ui.UiState
+    flow: Flow
+    weather: rw_render.Weather
+    audio: rw_audio.AudioState
+    input: rw_host.InputState
+    draw: rw_render.CmdBuf
+    events: EventQueue
+    acc: f32
+}
+
+pub fn new_game() -> Game {
+    let world = rw_world.world_new(FIXED_SEED)
+    let _ = rw_world.world_update(mut world, 80.0)
+    let player = rw_player.player_new(80.0, rw_world.GROUND_Y - 70.0)
+    let camera = rw_player.camera_new(80.0, rw_world.GROUND_Y - rw_player.CAM_SKY_OFFSET)
+    let spots = rw_world.book_new()
+    let progress = rw_save.progress_new()
+    let den = rw_world.book_establish_home(mut spots)
+    if den.valid {
+        let _ = rw_save.note_place(mut progress.collect, den.kind)
+        rw_save.clear_new(mut progress.collect)
+    }
+    let weather = rw_render.weather_new()
+    let g = Game {
+        seed: FIXED_SEED
+        clock: clock_new()
+        world
+        player
+        pet: rw_pet.pet_new()
+        fx: rw_player.fx_new()
+        camera
+        device: rw_host.device_new()
+        items: rw_content.items_new(80.0, 400.0)
+        creatures: rw_content.creatures_new(FIXED_SEED)
+        spots
+        wish: rw_content.wish_new()
+        progress
+        ui: rw_ui.ui_new()
+        flow: flow_new()
+        weather
+        audio: rw_audio.audio_new()
+        input: rw_host.input_new()
+        draw: rw_render.cmd_new(DRAW_CAP)
+        events: events_new()
+        acc: 0.0
+    }
+    rw_render.weather_retune(mut g.weather, .City, LOGICAL_W, LOGICAL_H)
+    flow_show_toast(mut g.flow, .Welcome)
+    g
+}
+
+pub fn reset_game(mut g: Game) {
+    let audio = rw_audio.audio_new()
+    audio.master_on = g.audio.master_on
+    audio.ambience_on = g.audio.ambience_on
+    audio.sfx_on = g.audio.sfx_on
+    audio.music_on = g.audio.music_on
+    audio.ambience_vol = g.audio.ambience_vol
+    audio.sfx_vol = g.audio.sfx_vol
+    audio.music_vol = g.audio.music_vol
+    let dev = g.device
+    g.world = rw_world.world_new(FIXED_SEED)
+    let _ = rw_world.world_update(mut g.world, 80.0)
+    g.clock = clock_new()
+    g.player = rw_player.player_new(80.0, rw_world.GROUND_Y - 70.0)
+    g.pet = rw_pet.pet_new()
+    g.fx = rw_player.fx_new()
+    g.camera = rw_player.camera_new(80.0, rw_world.GROUND_Y - rw_player.CAM_SKY_OFFSET)
+    g.device = dev
+    g.items = rw_content.items_new(80.0, 400.0)
+    g.creatures = rw_content.creatures_new(FIXED_SEED)
+    g.spots = rw_world.book_new()
+    let den = rw_world.book_establish_home(mut g.spots)
+    g.wish = rw_content.wish_new()
+    g.progress = rw_save.progress_new()
+    if den.valid {
+        let _ = rw_save.note_place(mut g.progress.collect, den.kind)
+        rw_save.clear_new(mut g.progress.collect)
+    }
+    g.ui = rw_ui.ui_new()
+    g.flow = flow_new()
+    g.weather = rw_render.weather_new()
+    rw_render.weather_retune(mut g.weather, .City, LOGICAL_W, LOGICAL_H)
+    g.audio = audio
+    g.input = rw_host.input_new()
+    rw_render.cmd_clear(mut g.draw)
+    rw_app.events_clear(mut g.events)
+    g.acc = 0.0
+}
+
+pub fn make_profile(g: Game) -> rw_save.Profile {
+    rw_save.profile_from(g.seed, g.progress, g.spots, g.wish, g.audio)
+}
+
+pub fn load_profile_bytes(mut g: Game, data: [u8]) -> bool {
+    let opt = rw_save.profile_decode(data)
+    if opt is .Some(p) {
+        rw_save.profile_apply(p, mut g.progress, mut g.spots, mut g.wish, mut g.audio)
+        if !g.spots.has_nest {
+            let den = rw_world.book_establish_home(mut g.spots)
+            if den.valid {
+                let _ = rw_save.note_place(mut g.progress.collect, den.kind)
+                rw_save.clear_new(mut g.progress.collect)
+            }
+        }
+        flow_show_toast(mut g.flow, .WelcomeBack)
+        true
+    } else {
+        false
+    }
+}
+
+@overflow(wrap)
+priv fn fold(mut h: u64, v: u64) -> u64 {
+    let x = h ^ (v + 0x9E3779B97F4A7C15u64 + (h << 6u64) + (h >> 2u64))
+    rw_core.mix64(x)
+}
+
+priv fn fold_f(mut h: u64, v: f32) -> u64 {
+    fold(mut h, std.f32.to_bits(v).to_u64())
+}
+
+pub fn pet_state_code(s: rw_pet.PetState) -> u64 {
+    match s {
+        .Idle => 0u64
+        .Wander => 1u64
+        .Gap => 2u64
+        .JumpAcross => 3u64
+        .Pounce => 4u64
+        .SeekFood => 5u64
+        .SeekComfort => 6u64
+        .Sleep => 7u64
+        .Shocked => 8u64
+        .Play => 9u64
+        .Explore => 10u64
+    }
+}
+
+pub fn lead_mode_code(m: rw_pet.LeadMode) -> u64 {
+    match m {
+        .Auto => 0u64
+        .Walk => 1u64
+        .Linger => 2u64
+    }
+}
+
+pub fn wish_kind_code(k: rw_content.WishKind) -> u64 {
+    match k {
+        .Place => 0u64
+        .Friend => 1u64
+        .Snack => 2u64
+        .Gift => 3u64
+    }
+}
+
+// Deterministic digest of the simulation state (for replay goldens and fuzz checks).
+pub fn state_digest(g: Game) -> u64 {
+    let mut_h: u64 = 0xCBF29CE484222325u64
+    mut_h = fold_f(mut mut_h, g.player.x)
+    mut_h = fold_f(mut mut_h, g.player.y)
+    mut_h = fold_f(mut mut_h, g.player.vx)
+    mut_h = fold_f(mut mut_h, g.player.vy)
+    mut_h = fold(mut mut_h, if g.player.on_ground { 1u64 } else { 0u64 })
+    mut_h = fold_f(mut mut_h, g.pet.hunger)
+    mut_h = fold_f(mut mut_h, g.pet.energy)
+    mut_h = fold_f(mut mut_h, g.pet.stress)
+    mut_h = fold_f(mut mut_h, g.pet.affection)
+    mut_h = fold_f(mut mut_h, g.pet.boredom)
+    mut_h = fold(mut mut_h, pet_state_code(g.pet.state))
+    mut_h = fold(mut mut_h, lead_mode_code(g.pet.lead.mode))
+    mut_h = fold_f(mut mut_h, g.pet.decision_counter)
+    mut_h = fold_f(mut mut_h, g.pet.state_timer)
+    mut_h = fold_f(mut mut_h, g.clock.progress)
+    mut_h = fold_f(mut mut_h, g.clock.time)
+    mut_h = fold(mut mut_h, if rw_content.wish_active(g.wish) { 1u64 } else { 0u64 })
+    mut_h = fold(mut mut_h, wish_kind_code(rw_content.wish_kind(g.wish)))
+    mut_h = fold(mut mut_h, rw_content.wish_day_count(g.wish))
+    mut_h = fold(mut mut_h, rw_content.wish_kept_count(g.wish).to_u64())
+    mut_h = fold(mut mut_h, if rw_content.wish_day_open(g.wish) { 1u64 } else { 0u64 })
+    mut_h = fold(mut mut_h, rw_save.total_count(g.progress.collect))
+    mut_h = fold(mut mut_h, g.progress.home_tier.to_u64())
+    mut_h = fold(mut mut_h, if g.spots.has_nest { 1u64 } else { 0u64 })
+    mut_h = fold_f(mut mut_h, g.spots.nest.x)
+    mut_h = fold(mut mut_h, rw_world.known_count(g.spots))
+    mut_h = fold(mut mut_h, g.items.berries.len())
+    mut_h = fold(mut mut_h, g.items.balls.len())
+    mut_h = fold(mut mut_h, g.items.forage.len())
+    mut_h = fold(mut mut_h, g.items.piles.len())
+    mut_h = fold(mut mut_h, g.creatures.list.len())
+    mut_h = fold(mut mut_h, rw_content.biome_index(rw_content.biome_at_x(g.player.x)))
+    mut_h = fold(mut mut_h, if g.flow.watch { 1u64 } else { 0u64 })
+    mut_h = fold(mut mut_h, if g.flow.memory.phase == .None { 0u64 } else { 1u64 })
+    mut_h = fold_f(mut mut_h, g.camera.x)
+    mut_h = fold_f(mut mut_h, g.camera.y)
+    mut_h
+}

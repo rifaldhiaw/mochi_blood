@@ -1,0 +1,43 @@
+// owns: checks for time progression, speed presets, local sync and period jumps
+// reads: rw_app (clock), rw_content
+// writes: nothing
+// invariants: progress wraps; manual pacing breaks sync; normal and sync follow local time
+namespace rw_app
+
+test "clock advances at the chosen speed and wraps" {
+    let c = clock_new()
+    assert c.progress == START_PROGRESS && c.speed == rw_ui.TimeSpeed.Normal && c.synced
+    clock_tick(mut c, REAL_CYCLE * 0.1, false)
+    assert rw_core.absf(c.progress - 0.48) < 0.001
+    clock_tick(mut c, REAL_CYCLE, false)
+    assert c.progress >= 0.0 && c.progress < 1.0
+    clock_set_speed(mut c, .Paused)
+    let p0 = c.progress
+    clock_tick(mut c, 5.0, false)
+    assert c.progress == p0 && !c.synced
+    clock_tick(mut c, 5.0, true)
+    assert c.time > 0.0
+    clock_set_speed(mut c, .Fast)
+    clock_tick(mut c, FAST_CYCLE * 0.25, false)
+    assert rw_core.absf(c.progress - (p0 + 0.25)) < 0.001
+}
+
+test "local time syncs the clock and period jumps break sync" {
+    let c = clock_new()
+    clock_note_local(mut c, 0.5)
+    assert c.synced && rw_core.absf(c.progress - 0.5) < 0.001
+    clock_set_speed(mut c, .Slow)
+    assert !c.synced
+    clock_note_local(mut c, 0.7)
+    assert rw_core.absf(c.progress - 0.5) < 0.001
+    clock_sync_local(mut c)
+    assert c.synced && rw_core.absf(c.progress - 0.7) < 0.001 && c.speed == rw_ui.TimeSpeed.Normal
+    clock_jump_period(mut c, .Night)
+    assert !c.synced && clock_period(c) == rw_content.Period.Night
+    clock_set_speed(mut c, .Paused)
+    assert !c.synced && c.speed == rw_ui.TimeSpeed.Paused
+    clock_cycle_speed(mut c)
+    assert c.speed == rw_ui.TimeSpeed.Normal && c.synced && rw_core.absf(c.progress - 0.7) < 0.001
+    clock_cycle_speed(mut c)
+    assert c.speed == rw_ui.TimeSpeed.Fast
+}

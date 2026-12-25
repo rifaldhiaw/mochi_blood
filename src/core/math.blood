@@ -1,0 +1,99 @@
+// owns: scalar math, Color, Rect helpers (pure functions, no state)
+// reads: nothing
+// writes: nothing
+// invariants: Color channels clamp to 0..1; pack() emits 0xAARRGGBB bytes
+namespace rw_core
+
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.2831853
+
+pub fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn absf(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+
+pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+pub fn lerpf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn signf(x: f32) -> f32 {
+    if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }
+}
+
+pub fn smooth01(t_in: f32) -> f32 {
+    let t = clamp01(t_in)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@derive(Copy)
+pub struct Color {
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+}
+
+pub fn rgb(r: f32, g: f32, b: f32) -> Color { Color { r, g, b, a: 1.0 } }
+
+pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color { Color { r, g, b, a } }
+
+pub fn mix(a: Color, b: Color, t_in: f32) -> Color {
+    let t = clamp01(t_in)
+    Color {
+        r: a.r + (b.r - a.r) * t
+        g: a.g + (b.g - a.g) * t
+        b: a.b + (b.b - a.b) * t
+        a: a.a + (b.a - a.a) * t
+    }
+}
+
+pub fn with_a(c: Color, a: f32) -> Color { Color { r: c.r, g: c.g, b: c.b, a } }
+
+pub fn fade(c: Color, k: f32) -> Color { Color { r: c.r, g: c.g, b: c.b, a: clamp01(c.a * k) } }
+
+pub fn bright(c: Color, k: f32) -> Color {
+    Color { r: clamp01(c.r * k), g: clamp01(c.g * k), b: clamp01(c.b * k), a: c.a }
+}
+
+priv fn luminance(c: Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
+
+pub fn contrast_ratio(a: Color, b: Color) -> f32 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    let hi = maxf(la, lb)
+    let lo = minf(la, lb)
+    (hi + 0.05) / (lo + 0.05)
+}
+
+// 0xAARRGGBB packed color (JS reads bytes as RGBA).
+pub fn pack(c: Color) -> u32 {
+    let a = (clamp01(c.a) * 255.0 + 0.5).to_u32() & 255u32
+    let r = (clamp01(c.r) * 255.0 + 0.5).to_u32() & 255u32
+    let g = (clamp01(c.g) * 255.0 + 0.5).to_u32() & 255u32
+    let b = (clamp01(c.b) * 255.0 + 0.5).to_u32() & 255u32
+    (a << 24u32) | (r << 16u32) | (g << 8u32) | b
+}
+
+@derive(Copy)
+pub struct Rect {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+pub fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h
+}
+
+pub fn rect_center_x(r: Rect) -> f32 { r.x + r.w * 0.5 }
+pub fn rect_center_y(r: Rect) -> f32 { r.y + r.h * 0.5 }

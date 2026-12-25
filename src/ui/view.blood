@@ -1,0 +1,217 @@
+// owns: one-pass UI contract types: Panel, SoundChannel, TimeSpeed, UiId, UiAction, hit regions, focus, panel/dock animation timeline, placing mode
+// reads: nothing (UI state only)
+// writes: UiState passed `mut`
+// invariants: regions are registered in draw order; the last matching region wins; panels switch through one timeline
+namespace rw_ui
+
+@derive(Copy, Eq)
+pub enum Panel { None, Items, Biomes, Sound, Time, Journal, Goals, Hints }
+
+@derive(Copy, Eq)
+pub enum SoundChannel { Ambience, Sfx, Music }
+
+@derive(Copy, Eq)
+pub enum TimeSpeed { Paused, Slow, Normal, Fast }
+
+@derive(Copy, Eq)
+pub enum UiId {
+    MoodPod, GoalCard, TimeDial, DockToggle, DockJournal, DockItems, DockWatch, DockMap, DockSound,
+    WatchChip,
+    ItemSlot(rw_content.ItemKind), BiomeSlot(rw_content.Biome), SoundToggle(SoundChannel),
+    SoundSlider(SoundChannel), TimeSpeedChip(TimeSpeed), LocalTimeCard, MemoryOverlay, PanelPlate,
+}
+
+@derive(Copy)
+pub enum UiAction {
+    Noop,
+    Cuddle,
+    SelectItem(rw_content.ItemKind),
+    TravelBiome(rw_content.Biome),
+    ToggleWatch,
+    ToggleDock,
+    DismissMemory,
+    OpenFromDock(Panel),
+    OpenGoals,
+    OpenPanel(Panel),
+    ClosePanel,
+    ToggleSound(SoundChannel),
+    SetVolume(SoundChannel, f32),
+    SetSpeed(TimeSpeed),
+    SyncTime,
+}
+
+@derive(Copy)
+pub struct HitRegion {
+    id: UiId
+    action: UiAction
+    rect: rw_core.Rect
+    focusable: bool
+    slider: Option<SoundChannel>
+}
+
+pub const REGION_CAP: u64 = 48u64
+pub const FOCUS_NONE: u64 = 999999u64
+pub const PANEL_RATE: f32 = 4.0
+
+@derive(Copy)
+pub struct Regions {
+    list: [HitRegion; 48]
+    n: u64
+}
+
+@derive(Copy)
+pub struct UiState {
+    regions: Regions
+    focus: u64
+    panel: Panel
+    panel_prev: Panel
+    panel_anim: f32
+    dock_open: bool
+    dock_anim: f32
+    placing: Option<rw_content.ItemKind>
+    debug_open: bool
+    hud_hidden: bool
+}
+
+priv fn region_blank() -> HitRegion {
+    HitRegion {
+        id: .PanelPlate
+        action: .Noop
+        rect: rw_core.rect(0.0, 0.0, 0.0, 0.0)
+        focusable: false
+        slider: .None
+    }
+}
+
+pub fn regions_empty() -> Regions {
+    let r = region_blank()
+    Regions { list: [r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r], n: 0u64 }
+}
+
+pub fn regions_clear(mut r: Regions) {
+    r.n = 0u64
+}
+
+// Registers a hit region and returns its index (for focus testing). Drops when full.
+pub fn regions_push(mut r: Regions, id: UiId, action: UiAction, rect: rw_core.Rect, focusable: bool) -> u64 {
+    push_region(mut r, id, action, rect, focusable, .None)
+}
+
+pub fn regions_push_slider(mut r: Regions, id: UiId, rect: rw_core.Rect, ch: SoundChannel) -> u64 {
+    push_region(mut r, id, .Noop, rect, false, .Some(ch))
+}
+
+priv fn push_region(mut r: Regions, id: UiId, action: UiAction, rect: rw_core.Rect, focusable: bool, slider: Option<SoundChannel>) -> u64 {
+    if r.n >= REGION_CAP { return REGION_CAP }
+    r.list[r.n] = HitRegion { id, action, rect, focusable, slider }
+    r.n += 1u64
+    r.n - 1u64
+}
+
+// Topmost region containing the point, or REGION_CAP.
+pub fn regions_hit(r: Regions, x: f32, y: f32) -> u64 {
+    let mut_i = r.n
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        if rw_core.rect_contains(r.list[mut_i].rect, x, y) { return mut_i }
+    }
+    REGION_CAP
+}
+
+pub fn ui_new() -> UiState {
+    UiState {
+        regions: regions_empty()
+        focus: FOCUS_NONE
+        panel: .None
+        panel_prev: .None
+        panel_anim: 1.0
+        dock_open: false
+        dock_anim: 0.0
+        placing: .None
+        debug_open: false
+        hud_hidden: false
+    }
+}
+
+pub fn ui_active_panel(ui: UiState) -> Panel {
+    if ui.panel_anim >= 0.5 { ui.panel } else { ui.panel_prev }
+}
+
+pub fn ui_panel_closing(ui: UiState) -> bool { ui.panel == .None && ui.panel_prev != .None && ui.panel_anim < 0.5 }
+
+pub fn ui_set_panel(mut ui: UiState, p: Panel) {
+    if p == ui.panel { return }
+    let keep_prev = ui.panel_anim < 0.5
+    if !keep_prev { ui.panel_prev = ui.panel }
+    ui.panel = p
+    ui.panel_anim = if ui.panel_prev == p { 1.0 } else { 0.0 }
+    ui.focus = FOCUS_NONE
+}
+
+pub fn ui_toggle_from_dock(mut ui: UiState, p: Panel) {
+    ui.dock_open = false
+    if ui.panel == p {
+        ui_set_panel(mut ui, .None)
+    } else {
+        ui_set_panel(mut ui, p)
+    }
+}
+
+pub fn ui_open_goals(mut ui: UiState) {
+    ui.dock_open = false
+    if ui.panel == .Goals { ui_set_panel(mut ui, .None) } else { ui_set_panel(mut ui, .Goals) }
+}
+
+pub fn ui_close_panel(mut ui: UiState) {
+    ui_set_panel(mut ui, .None)
+    ui.dock_open = false
+}
+
+pub fn ui_toggle_dock(mut ui: UiState) {
+    if ui.dock_open {
+        ui.dock_open = false
+        ui_set_panel(mut ui, .None)
+    } else {
+        ui.dock_open = true
+    }
+}
+
+pub fn ui_step(mut ui: UiState, dt: f32) {
+    let dock_target: f32 = if ui.dock_open { 1.0 } else { 0.0 }
+    if ui.dock_anim < dock_target {
+        ui.dock_anim = rw_core.minf(dock_target, ui.dock_anim + dt * 3.8)
+    } else if ui.dock_anim > dock_target {
+        ui.dock_anim = rw_core.maxf(dock_target, ui.dock_anim - dt * 4.6)
+    }
+    if ui.panel_anim < 1.0 {
+        ui.panel_anim = rw_core.minf(1.0, ui.panel_anim + dt * PANEL_RATE)
+    }
+    if ui.panel_anim >= 1.0 {
+        ui.panel_prev = ui.panel
+    }
+    if ui.focus != FOCUS_NONE && ui.focus >= ui.regions.n {
+        ui.focus = FOCUS_NONE
+    }
+}
+
+// Next focusable region after the current focus (wrapping), or FOCUS_NONE.
+pub fn ui_focus_next(mut ui: UiState) -> u64 {
+    let n = ui.regions.n
+    if n == 0u64 { ui.focus = FOCUS_NONE; return FOCUS_NONE }
+    let start = if ui.focus == FOCUS_NONE { n - 1u64 } else { ui.focus }
+    for k in 1..=n {
+        let idx = (start + k) % n
+        if ui.regions.list[idx].focusable {
+            ui.focus = idx
+            return idx
+        }
+    }
+    ui.focus = FOCUS_NONE
+    FOCUS_NONE
+}
+
+pub fn ui_focus_set(mut ui: UiState, idx: u64) {
+    if idx < ui.regions.n && ui.regions.list[idx].focusable {
+        ui.focus = idx
+    }
+}

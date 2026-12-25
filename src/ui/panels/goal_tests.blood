@@ -1,0 +1,17 @@
+// owns: checks that the goal tray panel draws the ladder inside its plate
+// reads: rw_ui (goal panel)
+// writes: nothing
+// invariants: exactly one plate region and the drawing stays in the command buffer
+namespace rw_ui
+
+test "goal tray registers its plate and draws rows" {
+    let c = rw_render.cmd_new(8192u64)
+    let r = regions_empty()
+    let t = theme_for(rw_content.palette_at(0.5))
+    let tray = rw_core.rect(24.0, 150.0, 440.0, 280.0)
+    draw_goal_tray(mut c, mut r, tray, t, 2u32, 3u64, 1u32, 1.0)
+    assert r.n == 1u64 && r.list[0u64].id == UiId.PanelPlate
+    assert rw_render.cmd_count(c) > 30u64
+    draw_goal_tray(mut c, mut r, tray, t, 5u32, 9u64, 3u32, 1.0)
+    let _ = rw_content.home_name(3u32)
+}

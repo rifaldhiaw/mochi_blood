@@ -1,0 +1,42 @@
+// owns: native micro-benches for pure sim hot paths (chunk generation, geometry queries, fixed step)
+// reads: rw_world, rw_app, std.perf.Bencher
+// writes: nothing (returns a checksum so the optimizer cannot drop work)
+// invariants: no needs/fails/requires/type params; run with `blood bench -k bench`
+namespace tools.bench_sim
+
+pub fn bench_chunk_gen(mut b: std.perf.Bencher) -> u64 {
+    let mut_acc: u64 = 0u64
+    while b.step() {
+        let cx = (mut_acc % 9u64).to_i64() - 4i64
+        let c = rw_world.chunk_gen(42u64 + (mut_acc & 3u64), cx)
+        mut_acc += c.n + std.f32.to_bits(c.plats[0u64].y).to_u64()
+    }
+    mut_acc
+}
+
+pub fn bench_query(mut b: std.perf.Bencher) -> u64 {
+    let w = rw_world.world_new(42u64)
+    let _ = rw_world.world_update(mut w, 80.0)
+    let mut_acc: u64 = 0u64
+    while b.step() {
+        let x = (mut_acc % 1200u64).to_f32() - 400.0
+        let t = rw_world.top_surface_at(w, x)
+        let s = rw_world.support_below(w, x, 420.0, 60.0)
+        let n = rw_world.next_in_dir(w, x, 450.0, 1.0, 200.0, 130.0)
+        mut_acc += 1u64 + (if t.valid { 1u64 } else { 0u64 }) + (if s.valid { 1u64 } else { 0u64 }) + (if n.valid { 1u64 } else { 0u64 })
+    }
+    mut_acc
+}
+
+pub fn bench_step_fixed(mut b: std.perf.Bencher) -> u64 {
+    let g = rw_app.new_game()
+    let mut_n: u64 = 0u64
+    while b.step() {
+        rw_app.step_fixed(mut g, rw_app.FIXED_DT)
+        mut_n += 1u64
+        if g.clock.time > 600.0 {
+            rw_app.reset_game(mut g)
+        }
+    }
+    mut_n + rw_app.state_digest(g)
+}

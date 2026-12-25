@@ -1,0 +1,55 @@
+// owns: pure checks for the biome ring, band blends, edge crests and biome looks
+// reads: rw_content (biomes), rw_core.math
+// writes: nothing
+// invariants: the valley ring repeats in both directions; origin band is CITY
+namespace rw_content
+
+test "biome bands repeat around the valley ring" {
+    assert biome_at_x(0.0) == Biome.City
+    assert biome_at_x(80.0) == Biome.City
+    assert biome_at_x(4200.0) == Biome.Meadow
+    assert biome_at_x(8400.0) == Biome.Grove
+    assert biome_at_x(12600.0) == Biome.Shore
+    assert biome_at_x(16800.0) == Biome.Aurora
+    assert biome_at_x(-4200.0) == Biome.Aurora
+    assert biome_at_x(-8400.0) == Biome.Shore
+    assert biome_at_x(21000.0) == Biome.City
+    assert biome_of_chunk(0i64) == Biome.City
+    assert biome_of_chunk(1i64) == Biome.Meadow
+    assert biome_of_chunk(-1i64) == Biome.Aurora
+    assert next_biome(Biome.Aurora) == Biome.City
+    assert prev_biome(Biome.City) == Biome.Aurora
+}
+
+test "blend and edge fade peak at the band edge and settle inside" {
+    let edge = 2100.0
+    let l = blend_at_x(edge - 40.0)
+    let r = blend_at_x(edge + 40.0)
+    assert l.cur == Biome.City && l.prev == Biome.Meadow
+    assert r.cur == Biome.Meadow && r.prev == Biome.City
+    assert rw_core.absf(l.mix - r.mix) < 0.01
+    assert rw_core.absf(l.mix - 0.5) < 0.02
+    let deep = blend_at_x(edge + BLEND_HALF + 10.0)
+    assert deep.cur == Biome.Meadow && deep.prev == Biome.Meadow && deep.mix == 1.0
+    assert edge_fade(edge) < 0.01
+    assert edge_fade(edge + EDGE_ZONE + 10.0) == 1.0
+    assert edge_fade(0.0) == 1.0
+    let e = nearest_edge(edge + 40.0)
+    assert e.x == edge && e.crest > 0.95
+    assert nearest_edge(0.0).crest == 0.0
+    assert nearest_biome_center(0.0, Biome.Meadow) == 4200.0
+    assert nearest_biome_center(0.0, Biome.Aurora) == -4200.0
+}
+
+test "each biome has its own look and wetness" {
+    assert weather_of(Biome.City) == WeatherKind.Rain
+    assert weather_of(Biome.Meadow) == WeatherKind.Petals
+    assert weather_of(Biome.Grove) == WeatherKind.Leaves
+    assert weather_of(Biome.Shore) == WeatherKind.Sea
+    assert weather_of(Biome.Aurora) == WeatherKind.Snow
+    assert weather_is_wet(Biome.City) && weather_is_wet(Biome.Aurora)
+    assert !weather_is_wet(Biome.Meadow) && !weather_is_wet(Biome.Shore)
+    assert look_for(Biome.Meadow).terrain_day.g > 0.6
+    assert look_for(Biome.Shore).terrain_day.r > 0.7
+    assert look_for(Biome.Aurora).star_boost > 1.0
+}

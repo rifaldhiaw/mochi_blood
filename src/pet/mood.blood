@@ -1,0 +1,164 @@
+// owns: mood face parameters, easing, discrete tells, mood word for the HUD vitals pod
+// reads: Pet needs (through need_value), Pet state, gaze
+// writes: nothing (returns MoodParams; ease_mood called by pet update)
+// invariants: continuous pose weights ease; discrete tells switch at once; sleeping always wins
+namespace rw_pet
+
+@derive(Copy)
+pub struct MoodParams {
+    lean_multiplier: f32 = 1.0
+    looking_forward: f32 = 0.0
+    looking_offset: f32 = 1.0
+    is_sleeping: bool = false
+    is_focused: bool = false
+    is_smiling: bool = false
+    is_pouncing: bool = false
+    is_shocked: bool = false
+    is_curious: bool = false
+    is_bored: bool = false
+    is_dozy: bool = false
+    is_cosy: bool = false
+    bad_mood_intensity: f32 = 0.0
+}
+
+pub fn mood_normal() -> MoodParams { MoodParams {} }
+
+priv fn mood_focused() -> MoodParams { MoodParams { is_focused: true, looking_offset: 2.5 } }
+
+priv fn mood_playing() -> MoodParams {
+    MoodParams { is_focused: true, looking_offset: 2.0, lean_multiplier: 1.2 }
+}
+
+priv fn mood_pouncing() -> MoodParams {
+    MoodParams { is_focused: true, is_pouncing: true, looking_offset: 3.0, lean_multiplier: 1.8 }
+}
+
+priv fn mood_sleeping() -> MoodParams { MoodParams { is_sleeping: true, lean_multiplier: 0.5 } }
+
+priv fn mood_angry() -> MoodParams { MoodParams { looking_forward: 0.35, lean_multiplier: 0.3 } }
+
+priv fn mood_hungry() -> MoodParams { MoodParams { lean_multiplier: 0.9 } }
+
+priv fn mood_tired() -> MoodParams {
+    MoodParams { lean_multiplier: 0.5, looking_forward: 0.2, looking_offset: 0.5 }
+}
+
+priv fn mood_shocked() -> MoodParams {
+    MoodParams { is_shocked: true, looking_forward: 1.0, looking_offset: 0.1 }
+}
+
+priv fn lerp_mood(a: MoodParams, b: MoodParams, t_in: f32) -> MoodParams {
+    let t = rw_core.clamp01(t_in)
+    MoodParams {
+        lean_multiplier: rw_core.lerpf(a.lean_multiplier, b.lean_multiplier, t)
+        looking_forward: rw_core.lerpf(a.looking_forward, b.looking_forward, t)
+        looking_offset: rw_core.lerpf(a.looking_offset, b.looking_offset, t)
+        is_sleeping: if t < 0.5 { a.is_sleeping } else { b.is_sleeping }
+        is_focused: if t < 0.5 { a.is_focused } else { b.is_focused }
+        is_smiling: if t < 0.5 { a.is_smiling } else { b.is_smiling }
+        is_pouncing: if t < 0.5 { a.is_pouncing } else { b.is_pouncing }
+        is_shocked: if t < 0.5 { a.is_shocked } else { b.is_shocked }
+        is_curious: if t < 0.5 { a.is_curious } else { b.is_curious }
+        is_bored: if t < 0.5 { a.is_bored } else { b.is_bored }
+        is_dozy: if t < 0.5 { a.is_dozy } else { b.is_dozy }
+        is_cosy: if t < 0.5 { a.is_cosy } else { b.is_cosy }
+        bad_mood_intensity: rw_core.lerpf(a.bad_mood_intensity, b.bad_mood_intensity, t)
+    }
+}
+
+pub fn ease_mood(from: MoodParams, to: MoodParams, dt: f32) -> MoodParams {
+    let e = lerp_mood(from, to, dt * 6.0)
+    MoodParams {
+        lean_multiplier: e.lean_multiplier
+        looking_forward: e.looking_forward
+        looking_offset: e.looking_offset
+        is_sleeping: to.is_sleeping
+        is_focused: to.is_focused
+        is_smiling: to.is_smiling
+        is_pouncing: to.is_pouncing
+        is_shocked: to.is_shocked
+        is_curious: to.is_curious
+        is_bored: to.is_bored
+        is_dozy: to.is_dozy
+        is_cosy: to.is_cosy
+        bad_mood_intensity: e.bad_mood_intensity
+    }
+}
+
+pub fn compute_mood_params(pet: Pet, idle_time: f32) -> MoodParams {
+    let b = mood_normal()
+    if pet.state == .Sleep { b = mood_sleeping() }
+    else if pet.state == .SeekFood { b = mood_focused() }
+    else if pet.state == .Play { b = mood_playing() }
+    else if pet.state == .Pounce { b = mood_pouncing() }
+    else if pet.state == .Explore { b = mood_focused() }
+    if idle_time > SLEEP_THRESHOLD && pet.state == .Idle && !gaze_engaged(pet.gaze) {
+        b = mood_tired()
+    }
+    let hunger = need_value(pet, .Hunger)
+    let energy = need_value(pet, .Energy)
+    let stress = need_value(pet, .Stress)
+    if hunger < 0.45 {
+        let t = rw_core.clamp01(1.0 - (hunger / 0.45))
+        b = lerp_mood(b, mood_hungry(), t)
+    }
+    if energy < 0.3 && pet.state != .Sleep {
+        let t = rw_core.clamp01(1.0 - (energy / 0.3))
+        b = lerp_mood(b, mood_tired(), t)
+    }
+    if stress > 0.5 {
+        b = lerp_mood(b, mood_angry(), (stress - 0.5) * 2.0)
+    }
+    let exciting = gaze_exciting(pet.gaze) && pet.state != .Sleep
+    if exciting { b = lerp_mood(b, mood_focused(), 0.25) }
+    if pet.is_smiling && pet.state != .Sleep && !pet.is_shocked && pet.bad_mood_intensity <= 0.01 {
+        b.is_smiling = true
+    }
+    if pet.is_shocked { b = mood_shocked() }
+    if pet.bad_mood_intensity > 0.01 { b = lerp_mood(b, mood_angry(), pet.bad_mood_intensity) }
+    if pet.state == .Sleep { return mood_sleeping() }
+    b.bad_mood_intensity = pet.bad_mood_intensity
+    b.is_curious = pet.state == .Explore || exciting
+    if b.is_curious && !pet.is_shocked { b.looking_forward *= 0.25 }
+    b.is_bored = (pet.state == .Idle || pet.state == .Wander) && !b.is_curious && need_value(pet, .Boredom) > 0.7
+    b.is_dozy = need_value(pet, .Energy) < 0.24 && pet.state != .Sleep
+    b.is_cosy = pet.rest_happy_triggered || (pet.state == .SeekComfort && need_value(pet, .Stress) < 0.45)
+    b
+}
+
+pub fn mood_word(pet: Pet) -> str {
+    if pet.state == .Sleep { "Sleepy" }
+    else if pet.state == .Explore { "Curious" }
+    else if pet.state == .Play || pet.state == .Pounce { "Playful" }
+    else if pet.rest_happy_triggered { "Cosy" }
+    else if need_value(pet, .Energy) < 0.24 { "Dozy" }
+    else if need_value(pet, .Stress) > 0.5 { "Uneasy" }
+    else if need_value(pet, .Hunger) < 0.35 { "Peckish" }
+    else if need_value(pet, .Boredom) > 0.7 { "Bored" }
+    else { "Content" }
+}
+
+// One-line activity caption under the vitals pod ("Mochi is ...").
+pub fn pet_status_line(pet: Pet) -> str {
+    if pet.state == .Sleep { return "Mochi is fast asleep" }
+    if pet.gaze.cue.kind == .Moth && pet.gaze.hold > 0.0 { return "Mochi is tracking a moth" }
+    match pet.state {
+        .Sleep => "Mochi is fast asleep"
+        .SeekFood => "Mochi is looking for a snack"
+        .SeekComfort => "Mochi is heading home"
+        .Play => "Mochi is feeling playful"
+        .Pounce => "Mochi is pouncing"
+        .Explore => "Mochi is exploring"
+        .Wander => "Mochi is wandering"
+        .JumpAcross | .Gap => "Mochi is hopping along"
+        .Shocked => "Mochi got a little fright"
+        .Idle => status_idle(pet)
+    }
+}
+
+priv fn status_idle(pet: Pet) -> str {
+    if pet.bad_mood_intensity > 0.2 { "Mochi needs a little care" }
+    else if pet.is_smiling { "Mochi is feeling cheerful" }
+    else if pet.is_playful { "Mochi is feeling playful" }
+    else { "Mochi is feeling content" }
+}

@@ -1,0 +1,22 @@
+// owns: checks that the time panel registers sync and four speed chips
+// reads: rw_ui (time panel)
+// writes: nothing
+// invariants: actions are SyncTime and SetSpeed for every preset
+namespace rw_ui
+
+test "time panel registers sync card and four speed chips" {
+    let c = rw_render.cmd_new(8192u64)
+    let r = regions_empty()
+    let t = theme_for(rw_content.palette_at(0.5))
+    let tray = tray_rect(rw_core.rect(0.0, 0.0, 960.0, 600.0))
+    draw_time(mut c, mut r, tray, t, .Normal, 0.42, true, 1.0)
+    let mut_speeds = 0u64
+    let mut_sync = 0u64
+    for i in 0..r.n {
+        let reg = r.list[i]
+        if reg.action is .SyncTime { mut_sync += 1u64 }
+        if reg.action is .SetSpeed(_) { mut_speeds += 1u64 }
+    }
+    assert mut_sync == 1u64 && mut_speeds == 4u64
+    assert r.n == 6u64
+}

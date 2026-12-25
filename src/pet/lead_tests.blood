@@ -1,0 +1,49 @@
+// owns: checks for the steering ownership contract (walk takes over, release lingers, watch takeover)
+// reads: rw_pet (lead, state, needs), rw_player
+// writes: nothing
+// invariants: ai_control_factor is binary ownership; release lingers on the ground then returns to Self
+namespace rw_pet
+
+test "move input takes ownership immediately and releases into a linger" {
+    let pet = pet_new()
+    let p = rw_player.player_new(0.0, 0.0)
+    p.on_ground = true
+    pet.state = .Wander
+    pet.intent_dir = 0.8
+    pet.intent_jump_pressed = true
+    let cues = rw_content.cues_empty()
+    assert update_lead(mut pet, p, true, 1.0 / 60.0, mut cues) == false
+    assert pet.lead.mode == .Walk
+    assert pet.state == .Idle
+    assert pet.ai_control_factor == 0.0
+    assert pet.intent_dir == 0.0 && !pet.intent_jump_pressed
+    let cues2 = rw_content.cues_empty()
+    assert update_lead(mut pet, p, false, 1.0 / 60.0, mut cues2) == false
+    assert pet.lead.mode == .Linger
+    for _ in 0..45u64 {
+        let c = rw_content.cues_empty()
+        let _ = update_lead(mut pet, p, false, 1.0 / 60.0, mut c)
+        assert pet.lead.mode == .Linger
+    }
+    let c3 = rw_content.cues_empty()
+    let resumed = update_lead(mut pet, p, false, 0.9, mut c3)
+    assert resumed
+    assert pet.lead.mode == .Auto && pet.ai_control_factor == 1.0 && pet.decision_counter > 0.0
+}
+
+test "a nudge wakes a sleeping Mochi and watch takeover skips the linger" {
+    let pet = pet_new()
+    let p = rw_player.player_new(0.0, 0.0)
+    pet.state = .Sleep
+    let cues = rw_content.cues_empty()
+    let _ = update_lead(mut pet, p, true, 1.0 / 60.0, mut cues)
+    assert pet.state == .Idle && pet.lead.mode == .Walk
+    assert cues.n >= 1u64 && cues.ids[0u64] == rw_content.SfxId.PetMrrp
+    let cues2 = rw_content.cues_empty()
+    let _ = update_lead(mut pet, p, false, 1.0 / 60.0, mut cues2)
+    assert pet.lead.mode == .Linger
+    let cues3 = rw_content.cues_empty()
+    lead_take(mut pet)
+    assert pet.lead.mode == .Auto && pet.ai_control_factor == 1.0
+    assert cues3.n == 0u64
+}

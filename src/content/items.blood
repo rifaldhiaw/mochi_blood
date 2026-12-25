@@ -1,0 +1,283 @@
+// owns: six placeable item kinds (typed enum), the Items world container (moths, berries, balls, fires, lanterns, feathers, treats, forage, piles), placement and pickup rules
+// reads: rw_core.rng/items, rw_content.cues
+// writes: Items (vectors stay within preallocated capacity -> zero heap alloc)
+// invariants: counts per vector never exceed capacity; place_item records the last placed kind for wish/collect checks
+namespace rw_content
+
+@derive(Copy, Eq)
+pub enum ItemKind { Ball, Berry, Fire, Feather, Lantern, Treat }
+
+pub const ITEM_COUNT: u64 = 6u64
+
+pub fn item_index(k: ItemKind) -> u64 {
+    match k {
+        .Ball => 0u64
+        .Berry => 1u64
+        .Fire => 2u64
+        .Feather => 3u64
+        .Lantern => 4u64
+        .Treat => 5u64
+    }
+}
+
+pub fn item_from_row(row: u64) -> ItemKind {
+    let m = row % 6u64
+    if m == 1u64 { .Berry }
+    else if m == 2u64 { .Fire }
+    else if m == 3u64 { .Feather }
+    else if m == 4u64 { .Lantern }
+    else if m == 5u64 { .Treat }
+    else { .Ball }
+}
+
+pub const CAP_MOTHS: u64 = 8u64
+pub const CAP_SMALL: u64 = 8u64
+pub const CAP_BALLS: u64 = 4u64
+pub const CAP_FEATHERS: u64 = 4u64
+pub const CAP_FORAGE: u64 = 3u64
+pub const CAP_PILES: u64 = 2u64
+
+@derive(Copy)
+pub struct Moth { x: f32, y: f32, vx: f32, vy: f32, wiggle_phase: f32, base_offset: f32 }
+
+@derive(Copy)
+pub struct Berry { x: f32, y: f32, vy: f32, life: f32, on_ground: bool, abyssal: bool }
+
+@derive(Copy)
+pub struct Ball { x: f32, y: f32, vx: f32, vy: f32, life: f32, on_ground: bool, nudge_cool: f32 }
+
+@derive(Copy)
+pub struct Stationary { x: f32, y: f32 }
+
+@derive(Copy)
+pub struct Feather { x: f32, y: f32, vx: f32, vy: f32, life: f32, on_ground: bool, phase: f32 }
+
+@derive(Copy)
+pub struct Treat { x: f32, y: f32, vy: f32, life: f32, on_ground: bool }
+
+@derive(Copy)
+pub struct Forage { x: f32, y: f32, vy: f32, life: f32, on_ground: bool, biome: Biome }
+
+@derive(Copy)
+pub struct Pile { x: f32, y: f32, vy: f32, life: f32, on_ground: bool, biome: Biome, scatter: f32, seed: u64 }
+
+pub const PILE_BURST_TIME: f32 = 1.15
+pub const PILE_RADIUS: f32 = 30.0
+const PILE_LIFE: f32 = 60.0
+
+pub struct Items {
+    moths: Vec<Moth>
+    berries: Vec<Berry>
+    balls: Vec<Ball>
+    fires: Vec<Stationary>
+    lanterns: Vec<Stationary>
+    feathers: Vec<Feather>
+    treats: Vec<Treat>
+    forage: Vec<Forage>
+    piles: Vec<Pile>
+    forage_timer: f32
+    forage_rng: rw_core.Rng
+    pile_timer: f32
+    pile_rng: rw_core.Rng
+    placed: Option<ItemKind>
+    placed_x: f32
+    placed_y: f32
+}
+
+pub fn items_empty() -> Items {
+    Items {
+        moths: Vec.with_capacity<Moth>(CAP_MOTHS)
+        berries: Vec.with_capacity<Berry>(CAP_SMALL)
+        balls: Vec.with_capacity<Ball>(CAP_BALLS)
+        fires: Vec.with_capacity<Stationary>(CAP_SMALL)
+        lanterns: Vec.with_capacity<Stationary>(CAP_SMALL)
+        feathers: Vec.with_capacity<Feather>(CAP_FEATHERS)
+        treats: Vec.with_capacity<Treat>(CAP_SMALL)
+        forage: Vec.with_capacity<Forage>(CAP_FORAGE)
+        piles: Vec.with_capacity<Pile>(CAP_PILES)
+        forage_timer: 1.6
+        forage_rng: rw_core.rng_new(0xF0FA9E01u64)
+        pile_timer: 2.4
+        pile_rng: rw_core.rng_new(0x9311E501u64)
+        placed: .None
+        placed_x: 0.0
+        placed_y: 0.0
+    }
+}
+
+pub fn items_new(px: f32, py: f32) -> Items {
+    let items = items_empty()
+    let r = rw_core.rng_new(0x5555u64)
+    for i in 0..CAP_MOTHS {
+        items.moths.push(Moth {
+            x: px + i.to_f32() * 15.0 - 60.0
+            y: py - 100.0
+            vx: 0.0
+            vy: 0.0
+            wiggle_phase: rw_core.rng_f32(mut r) * rw_core.TAU
+            base_offset: rw_core.rng_f32(mut r) * 100.0
+        })
+    }
+    items
+}
+
+pub fn berry_new(x: f32, y: f32) -> Berry {
+    Berry { x, y, vy: 0.0, life: 5.0, on_ground: false, abyssal: false }
+}
+
+pub fn ball_new(x: f32, y: f32) -> Ball {
+    Ball { x, y, vx: 0.0, vy: 0.0, life: 30.0, on_ground: false, nudge_cool: 0.0 }
+}
+
+pub fn feather_new(x: f32, y: f32) -> Feather {
+    Feather { x, y, vx: 0.0, vy: 0.0, life: 60.0, on_ground: false, phase: 0.0 }
+}
+
+pub fn treat_new(x: f32, y: f32) -> Treat {
+    Treat { x, y, vy: 0.0, life: 12.0, on_ground: false }
+}
+
+pub fn forage_new(x: f32, y: f32, biome: Biome) -> Forage {
+    Forage { x, y, vy: 0.0, life: 18.0, on_ground: false, biome }
+}
+
+pub fn pile_new(x: f32, y: f32, biome: Biome, seed: u64) -> Pile {
+    Pile { x, y, vy: 0.0, life: PILE_LIFE, on_ground: false, biome, scatter: 0.0, seed }
+}
+
+// Places an item under a tapped point; returns true when it fitted (a cue is chosen by the caller).
+pub fn place_item(mut items: Items, kind: ItemKind, x: f32, y: f32, surf_y: f32) -> bool {
+    let ok = match kind {
+        .Ball => {
+            if items.balls.len() >= CAP_BALLS { false } else {
+                items.balls.push(ball_new(x, y))
+                true
+            }
+        }
+        .Berry => {
+            if items.berries.len() >= CAP_SMALL { false } else {
+                items.berries.push(berry_new(x, y))
+                true
+            }
+        }
+        .Fire => {
+            if items.fires.len() >= CAP_SMALL { false } else {
+                items.fires.push(Stationary { x, y: surf_y })
+                true
+            }
+        }
+        .Feather => {
+            if items.feathers.len() >= CAP_FEATHERS { false } else {
+                items.feathers.push(feather_new(x, y))
+                true
+            }
+        }
+        .Lantern => {
+            if items.lanterns.len() >= CAP_SMALL { false } else {
+                items.lanterns.push(Stationary { x, y: surf_y })
+                true
+            }
+        }
+        .Treat => {
+            if items.treats.len() >= CAP_SMALL { false } else {
+                items.treats.push(treat_new(x, y))
+                true
+            }
+        }
+    }
+    if ok {
+        items.placed = .Some(kind)
+        items.placed_x = x
+        items.placed_y = match kind {
+            .Fire | .Lantern => surf_y
+            .Ball | .Berry | .Feather | .Treat => y
+        }
+    }
+    ok
+}
+
+@derive(Copy, Eq)
+pub enum Pickup { Moth, Berry, Treat, Forage, Rustle }
+
+@derive(Copy)
+pub struct PickupList {
+    items: [Pickup; 4]
+    n: u64
+}
+
+pub fn pickups_empty() -> PickupList {
+    PickupList { items: [.Moth, .Moth, .Moth, .Moth], n: 0u64 }
+}
+
+priv fn pickup_push(mut p: PickupList, kind: Pickup) {
+    if p.n < 4u64 {
+        p.items[p.n] = kind
+        p.n += 1u64
+    }
+}
+
+// Collects anything within Mochi's reach; rustling a leaf pile scatters it.
+pub fn collect_pickups(mut items: Items, px: f32, py: f32) -> PickupList {
+    let got = pickups_empty()
+    let mut_i = items.moths.len()
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        let m = items.moths[mut_i]
+        let dx = m.x - px
+        let dy = m.y - py
+        if dx * dx + dy * dy < 29.0 * 29.0 {
+            let _ = items.moths.try_remove(mut_i)
+            pickup_push(mut got, .Moth)
+        }
+    }
+    let bi = items.berries.len()
+    let mut_j = bi
+    while mut_j > 0u64 {
+        mut_j -= 1u64
+        let b = items.berries[mut_j]
+        let dx = b.x - px
+        let dy = b.y - py
+        if dx * dx + dy * dy < 26.0 * 26.0 {
+            let _ = items.berries.try_remove(mut_j)
+            pickup_push(mut got, .Berry)
+        }
+    }
+    let ti = items.treats.len()
+    let mut_k = ti
+    while mut_k > 0u64 {
+        mut_k -= 1u64
+        let t = items.treats[mut_k]
+        let dx = t.x - px
+        let dy = t.y - py
+        if dx * dx + dy * dy < 26.0 * 26.0 {
+            let _ = items.treats.try_remove(mut_k)
+            pickup_push(mut got, .Treat)
+        }
+    }
+    let fi = items.forage.len()
+    let mut_m = fi
+    while mut_m > 0u64 {
+        mut_m -= 1u64
+        let f = items.forage[mut_m]
+        let dx = f.x - px
+        let dy = f.y - py
+        if dx * dx + dy * dy < 26.0 * 26.0 {
+            let _ = items.forage.try_remove(mut_m)
+            pickup_push(mut got, .Forage)
+        }
+    }
+    let pi = items.piles.len()
+    let mut_q = pi
+    while mut_q > 0u64 {
+        mut_q -= 1u64
+        let pile = items.piles[mut_q]
+        if pile.scatter > 0.0 { continue }
+        let dx = pile.x - px
+        let dy = pile.y - py
+        if dx * dx + dy * dy < PILE_RADIUS * PILE_RADIUS {
+            items.piles[mut_q].scatter = 0.0001
+            pickup_push(mut got, .Rustle)
+        }
+    }
+    got
+}

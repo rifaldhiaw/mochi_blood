@@ -1,0 +1,1010 @@
+// owns: biome backdrops for the sky: layered hazy city skyline with roofs/towers/windows, meadow hills and blossoms, grove pines/lanterns, shore ocean, aurora peaks and ribbons
+// reads: rw_content palette/biomes looks, camera x, time
+// writes: CmdBuf passed `mut`
+// invariants: all details are deterministic hash/rng seeded and culled to the stage; presence thins details near band edges; no allocations
+namespace rw_render
+
+@derive(Copy)
+struct CityB { w: f32, h: f32, gap: f32, seed: u64, tower: bool }
+
+priv fn detail_alpha(seed: u64, presence: f32) -> f32 {
+    if presence >= 0.999 { return 1.0 }
+    let t = rw_core.hash01(seed + 3u64) * 0.78
+    rw_core.clamp01((presence - t) / 0.22)
+}
+
+priv fn detail_alpha_s(seed: u64, presence: f32, salt: u64) -> f32 {
+    if presence >= 0.999 { return 1.0 }
+    let t = rw_core.hash01(seed + salt) * 0.78
+    rw_core.clamp01((presence - t) / 0.22)
+}
+
+priv fn nuance(base: rw_core.Color, pal: rw_content.Palette, far: f32) -> rw_core.Color {
+    let bright = 0.38 + 0.62 * rw_core.clamp01(pal.ambient)
+    let dark = rw_core.rgb(base.r * bright, base.g * bright, base.b * bright)
+    rw_core.mix(dark, pal.sky, rw_core.clamp01(far))
+}
+
+priv fn wrapf(v: f32, span: f32) -> f32 {
+    let m = v - std.f32.floor(v / span) * span
+    m
+}
+
+pub fn draw_backdrop_under(mut c: CmdBuf, pal: rw_content.Palette, biome: rw_content.Biome, presence: f32, time: f32) {
+    if presence <= 0.01 { return }
+    if presence < 0.99 { rw_render.alpha_push(mut c, presence) }
+    match biome {
+        .Shore => draw_shore_ocean_rich(mut c, pal, time),
+        .Aurora => draw_aurora_ribbons_rich(mut c, pal, time),
+        _ => {}
+    }
+    if presence < 0.99 { rw_render.alpha_pop(mut c) }
+}
+
+pub fn draw_backdrop(mut c: CmdBuf, pal: rw_content.Palette, biome: rw_content.Biome, presence: f32, cam_x: f32, cam_y: f32, time: f32) {
+    match biome {
+        .City => draw_city_backdrop(mut c, pal, presence, cam_x, cam_y),
+        .Meadow => {
+            draw_meadow_rich_layer(mut c, pal, presence, cam_x, cam_y, 0u64, 0.15, 0.92)
+            draw_meadow_rich_layer(mut c, pal, presence, cam_x, cam_y, 1u64, 0.45, 0.82)
+            draw_meadow_rich_layer(mut c, pal, presence, cam_x, cam_y, 2u64, 0.80, 0.68)
+        }
+        .Grove => {
+            draw_grove_rich_layer(mut c, pal, presence, cam_x, cam_y, 0u64, 0.15, 0.92)
+            draw_grove_rich_layer(mut c, pal, presence, cam_x, cam_y, 1u64, 0.45, 0.82)
+            draw_grove_rich_layer(mut c, pal, presence, cam_x, cam_y, 2u64, 0.80, 0.68)
+        }
+        .Shore => draw_shore_islands_rich(mut c, pal, presence, cam_x, 0.45, 0.82),
+        .Aurora => {
+            draw_aurora_rich_layer(mut c, pal, presence, cam_x, cam_y, 0u64, 0.15, 0.92)
+            draw_aurora_rich_layer(mut c, pal, presence, cam_x, cam_y, 1u64, 0.45, 0.82)
+            draw_aurora_rich_layer(mut c, pal, presence, cam_x, cam_y, 2u64, 0.80, 0.68)
+        }
+    }
+    let _ = time
+}
+
+// ---------------------------------------------------------------- city
+
+priv fn city_roll(mut r: rw_core.Rng, depth: f32, tower_chance: f32) -> CityB {
+    let _ = depth
+    let tower = rw_core.rng_f32(mut r) < tower_chance
+    let w = if tower { rw_core.rng_range(mut r, 82.0, 220.0) } else { rw_core.rng_range(mut r, 64.0, 168.0) }
+    let h = if tower { rw_core.rng_range(mut r, 150.0, 320.0) } else { rw_core.rng_range(mut r, 88.0, 190.0) }
+    let gap = rw_core.rng_range(mut r, 18.0, 70.0)
+    let seed = rw_core.rng_int(mut r, 1000000u64)
+    CityB { w, h, gap, seed, tower }
+}
+
+priv fn city_layer_seed(layer: u64) -> u64 { 0xC17E0000u64 + layer * 977u64 + 13u64 }
+
+priv fn city_tower_chance(layer: u64) -> f32 {
+    if layer == 0u64 { 0.68 } else if layer == 1u64 { 0.40 } else { 0.16 }
+}
+
+priv fn city_period(layer: u64, depth: f32) -> (f32, u64) {
+    let r = rw_core.rng_new(city_layer_seed(layer))
+    let chance = city_tower_chance(layer)
+    let mut_x: f32 = 0.0
+    let mut_n: u64 = 0u64
+    while mut_x < 2400.0 && mut_n < 40u64 {
+        let b = city_roll(mut r, depth, chance)
+        mut_x += b.w + b.gap
+        mut_n += 1u64
+    }
+    (mut_x, mut_n)
+}
+
+priv fn draw_city_tower_details(mut c: CmdBuf, sx: f32, y: f32, b_w: f32, b_h: f32, seed: u64, depth: f32, wall: rw_core.Color, roof: rw_core.Color, rim: rw_core.Color, ink: rw_core.Color, pal: rw_content.Palette, side: f32) {
+    let ax = sx + b_w * (0.32 + rw_core.hash01(seed + 11u64) * 0.42)
+    let rise = 7.0 + 13.0 * rw_core.hash01(seed + 31u64)
+    rw_render.rect(mut c, ax - 19.0, y - rise, 38.0, rise, wall)
+    rw_render.rect(mut c, ax + 9.0, y - rise, 10.0, rise, roof)
+    let mast = y - rise - 18.0 - 32.0 * rw_core.hash01(seed + 19u64)
+    rw_render.line(mut c, ax, y - rise, ax, mast, 1.6, wall)
+    rw_render.line(mut c, ax - 8.0, mast + 7.0, ax + 8.0, mast + 7.0, 1.2, wall)
+    rw_render.line(mut c, ax - 5.0, mast + 11.0, ax + 5.0, mast + 11.0, 1.2, wall)
+    if b_w > 130.0 {
+        let ax2 = sx + b_w * (0.14 + 0.22 * rw_core.hash01(seed + 17u64))
+        let rise2 = 7.0 + 10.0 * rw_core.hash01(seed + 19u64)
+        rw_render.rect(mut c, ax2 - 15.0, y - rise2, 30.0, rise2, wall)
+        let mast2 = y - rise2 - 14.0 - 26.0 * rw_core.hash01(seed + 23u64)
+        rw_render.line(mut c, ax2, y - rise2, ax2, mast2, 1.4, wall)
+        rw_render.line(mut c, ax2 - 6.0, mast2 + 6.0, ax2 + 6.0, mast2 + 6.0, 1.1, wall)
+        rw_render.line(mut c, ax2 - 4.0, mast2 + 10.0, ax2 + 4.0, mast2 + 10.0, 1.0, wall)
+    }
+    if rw_core.hash01(seed + 47u64) < 0.34 {
+        draw_water_tower(mut c, sx + b_w * (0.16 + 0.62 * rw_core.hash01(seed + 49u64)), y, roof, rim, wall)
+    }
+    rw_render.glow(mut c, ax, mast, 9.0, rw_core.rgba(1.0, 0.35, 0.28, 0.42 * pal.window))
+    rw_render.circle(mut c, ax, mast, 1.6, rw_core.rgba(1.0, 0.58, 0.48, 0.32 + 0.68 * pal.window))
+    let rows = (b_h / 23.0).to_u64()
+    for j in 0..rows {
+        let ry = y + j.to_f32() * 23.0 + 11.0
+        rw_render.rect(mut c, sx + 4.0, ry, b_w - side - 7.0, 13.0, rw_core.rgba(ink.r, ink.g, ink.b, 0.20))
+        rw_render.rect(mut c, sx + 4.0, ry + 13.0, b_w - side - 7.0, 1.0, rw_core.rgba(rim.r, rim.g, rim.b, 0.26 * pal.ambient))
+    }
+    let _ = depth
+}
+
+priv fn draw_water_tower(mut c: CmdBuf, wx: f32, y: f32, roof: rw_core.Color, rim: rw_core.Color, wall: rw_core.Color) {
+    rw_render.line(mut c, wx - 5.0, y - 1.0, wx - 4.0, y - 9.0, 1.4, roof)
+    rw_render.line(mut c, wx + 5.0, y - 1.0, wx + 4.0, y - 9.0, 1.4, roof)
+    rw_render.round_rect(mut c, wx - 8.0, y - 25.0, 16.0, 17.0, 3.0, roof)
+    rw_render.rect(mut c, wx - 8.0, y - 18.0, 16.0, 1.6, rw_core.rgba(rim.r, rim.g, rim.b, 0.24))
+    rw_render.tri(mut c, wx - 9.0, y - 25.0, wx + 9.0, y - 25.0, wx, y - 33.0, roof)
+    rw_render.rect(mut c, wx - 1.2, y - 25.0, 2.4, 17.0, rw_core.rgba(wall.r, wall.g, wall.b, 0.5))
+}
+
+priv fn draw_city_house_details(mut c: CmdBuf, sx: f32, y: f32, b_w: f32, b_h: f32, top: f32, side: f32, seed: u64, wall: rw_core.Color, roof: rw_core.Color, rim: rw_core.Color, ink: rw_core.Color, pal: rw_content.Palette) {
+    let peak = sx + b_w * 0.42
+    let chimney = y - b_h * 0.23
+    rw_render.rect(mut c, sx + b_w * 0.72, chimney, 9.0, y - chimney, wall)
+    rw_render.rect(mut c, sx + b_w * 0.72 - 2.0, chimney, 13.0, 4.0, roof)
+    rw_render.tri(mut c, peak, top, sx + b_w + 6.0, y, sx - 6.0, y, roof)
+    rw_render.tri(mut c, peak, top, sx + b_w + 6.0, y, peak + side, y, rw_core.rgba(ink.r, ink.g, ink.b, 0.32))
+    rw_render.line(mut c, sx - 6.0, y, peak, top, 2.2, rw_core.rgba(rim.r, rim.g, rim.b, 0.46 * pal.ambient))
+    let attic = y - b_h * 0.10
+    rw_render.circle(mut c, peak, attic, 5.5, rw_core.rgba(ink.r, ink.g, ink.b, 0.46))
+    rw_render.circle(mut c, peak, attic, 3.7, rw_core.rgba(1.0, 0.72, 0.41, pal.window * 0.76))
+    if rw_core.hash01(seed + 61u64) < 0.42 {
+        let ax = sx + b_w * (0.24 + 0.52 * rw_core.hash01(seed + 63u64))
+        let slope = if ax >= peak { (ax - peak) / (b_w * 0.58) } else { (peak - ax) / (b_w * 0.42) }
+        let sy = top + (y - top) * rw_core.minf(1.0, slope)
+        rw_render.line(mut c, ax, sy, ax, sy - 22.0, 1.4, roof)
+        rw_render.line(mut c, ax - 5.0, sy - 14.0, ax + 5.0, sy - 14.0, 1.1, roof)
+        rw_render.line(mut c, ax - 3.0, sy - 9.0, ax + 3.0, sy - 9.0, 1.0, roof)
+    }
+}
+
+priv fn draw_city_windows(mut c: CmdBuf, sx: f32, y: f32, b_w: f32, b_h: f32, tower: bool, seed: u64, depth: f32, pal: rw_content.Palette, wall: rw_core.Color, ink: rw_core.Color, air: rw_core.Color) {
+    if b_w < 50.0 { return }
+    let body_top = if tower { 0.0 } else { b_h * 0.38 }
+    let available = b_h - body_top
+    if available <= 0.0 { return }
+    let cols = (b_w / 20.0).to_u64()
+    let rows = (available / 23.0).to_u64()
+    let wr = rw_core.rng_new(seed + 1u64)
+    let amber = rw_core.rgb(1.0, 0.72, 0.41)
+    let cool = rw_core.rgb(0.62, 0.89, 1.0)
+    let night = pal.window > 0.15
+    let chance = if tower { 0.30 } else { 0.18 }
+    for rr in 0..rows {
+        for cc in 0..cols {
+            if rw_core.rng_f32(mut wr) < chance {
+                let xw = 13.0 + cc.to_f32() * 20.0
+                let yw = body_top + 13.0 + rr.to_f32() * 23.0
+                let on_roll = rw_core.rng_f32(mut wr) < 0.34
+                let _timer = rw_core.rng_range(mut wr, 0.4, 8.0)
+                let warmth = rw_core.rng_f32(mut wr)
+                let _threshold = rw_core.rng_range(mut wr, 0.05, 0.95)
+                let wx = sx + xw
+                let wy = y + yw - (if tower { 0.0 } else { b_h * 0.38 })
+                if wy > SKY_H || wy < -20.0 { continue }
+                if night && on_roll {
+                    let wc = rw_core.mix(amber, cool, rw_core.clamp01(1.25 - warmth * 2.2))
+                    rw_render.glow(mut c, wx + 3.5, wy + 5.0, 17.0, rw_core.rgba(wc.r, wc.g, wc.b, 0.24 * depth))
+                    rw_render.rect(mut c, wx, wy, 7.0, 10.0, rw_core.rgba(wc.r, wc.g, wc.b, 0.44 + 0.55 * depth))
+                    rw_render.rect(mut c, wx, wy + 3.0, 7.0, 1.0, rw_core.rgba(wall.r, wall.g, wall.b, 0.60))
+                } else {
+                    rw_render.rect(mut c, wx, wy, 7.0, 10.0, rw_core.rgba(ink.r, ink.g, ink.b, 0.34))
+                    rw_render.rect(mut c, wx, wy, 7.0, 6.0, rw_core.rgba(air.r, air.g, air.b, pal.ambient * (0.12 + warmth * 0.48)))
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_house_lattice(mut c: CmdBuf, sx: f32, y: f32, b_w: f32, b_h: f32, seed: u64, depth: f32, pal: rw_content.Palette, wall: rw_core.Color, air: rw_core.Color) {
+    let rows = if b_h > 150.0 { 2u64 } else { 1u64 }
+    let cols = (b_w / 24.0).to_u64()
+    if cols == 0u64 { return }
+    let grid_w = (cols - 1u64).to_f32() * 22.0 + 7.0
+    let start_x = sx + (b_w - grid_w) * 0.5
+    let amber = rw_core.rgb(1.0, 0.72, 0.41)
+    let cool = rw_core.rgb(0.62, 0.89, 1.0)
+    let night = pal.window > 0.15
+    for rr in 0..rows {
+        for cc in 0..cols {
+            let wx = start_x + cc.to_f32() * 22.0
+            let wy = y + 12.0 + rr.to_f32() * 20.0
+            let k = seed + rr * 97u64 + cc * 53u64 + 11u64
+            let lit = night && rw_core.hash01(k) < 0.34
+            if lit {
+                let wc = rw_core.mix(amber, cool, rw_core.clamp01(1.25 - rw_core.hash01(k + 7u64) * 2.2))
+                rw_render.glow(mut c, wx + 3.5, wy + 5.0, 14.0, rw_core.rgba(wc.r, wc.g, wc.b, 0.22 * depth))
+                rw_render.rect(mut c, wx, wy, 7.0, 9.0, rw_core.rgba(wc.r, wc.g, wc.b, 0.50 + 0.46 * depth))
+                rw_render.rect(mut c, wx, wy + 3.0, 7.0, 1.0, rw_core.rgba(wall.r, wall.g, wall.b, 0.55))
+            } else {
+                let shade = rw_core.mix(wall, rw_core.rgb(0.070, 0.073, 0.18), 0.42)
+                rw_render.rect(mut c, wx, wy, 7.0, 9.0, rw_core.rgba(shade.r, shade.g, shade.b, 0.42))
+                rw_render.rect(mut c, wx, wy, 7.0, 5.0, rw_core.rgba(air.r, air.g, air.b, pal.ambient * 0.22))
+            }
+        }
+    }
+}
+
+priv fn draw_city_building(mut c: CmdBuf, sx: f32, b: CityB, depth: f32, base_y: f32, pal: rw_content.Palette, col: rw_core.Color, bottom: rw_core.Color, ink: rw_core.Color, air: rw_core.Color, rim: rw_core.Color, presence: f32) {
+    let item_a = detail_alpha(b.seed, presence)
+    if item_a <= 0.01 { return }
+    if item_a < 0.99 { rw_render.alpha_push(mut c, item_a) }
+    let wall = rw_core.mix(col, air, 0.14 * rw_core.hash01(b.seed))
+    let roof = rw_core.mix(wall, ink, 0.30)
+    let top = base_y - b.h * (0.96 - 0.22 * depth)
+    let y = if b.tower { top } else { top + b.h * 0.26 }
+    let side = b.w * (0.14 + rw_core.hash01(b.seed + 2u64) * 0.15)
+    let height = std.f32.max(1.0, SKY_H - y + 16.0)
+    rw_render.grad_rect(mut c, sx, y, b.w, height, wall, bottom)
+    rw_render.rect(mut c, sx + b.w - side, y, side, height, rw_core.rgba(ink.r, ink.g, ink.b, 0.12 + depth * 0.12))
+    rw_render.rect(mut c, sx, y, 2.0, height, rw_core.rgba(rim.r, rim.g, rim.b, 0.25 * pal.ambient))
+    if b.tower {
+        draw_city_tower_details(mut c, sx, y, b.w, b.h, b.seed, depth, wall, roof, rim, ink, pal, side)
+        draw_city_windows(mut c, sx, y, b.w, b.h, true, b.seed, depth, pal, wall, ink, air)
+    } else {
+        draw_city_house_details(mut c, sx, y, b.w, b.h, top, side, b.seed, wall, roof, rim, ink, pal)
+        draw_house_lattice(mut c, sx, y, b.w, b.h, b.seed, depth, pal, wall, air)
+    }
+    rw_render.rect(mut c, sx - 4.0, y - 1.0, b.w + 8.0, 5.0, roof)
+    rw_render.rect(mut c, sx - 4.0, y - 1.0, b.w + 8.0, 1.4, rw_core.rgba(rim.r, rim.g, rim.b, 0.52 * pal.ambient))
+    if item_a < 0.99 { rw_render.alpha_pop(mut c) }
+}
+
+priv fn draw_city_layer(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, layer: u64, depth: f32, parallax: f32) {
+    let scroll = cam_x * (1.0 - parallax)
+    let far = 1.0 - depth
+    let ink = rw_core.mix(rw_core.rgb(0.070, 0.073, 0.18), rw_core.rgb(0.15, 0.26, 0.43), pal.ambient)
+    let air = rw_core.mix(pal.sky, rw_core.rgb(0.54, 0.66, 0.94), 0.29)
+    let col = rw_core.mix(ink, air, 0.08 + far * 0.72)
+    let bottom = rw_core.mix(col, air, 0.24 + far * 0.32)
+    let rim = rw_core.mix(air, rw_core.rgb(1.0, 0.86, 0.70), 0.58)
+    let base_y = (530.0 - layer.to_f32() * 30.0) - cam_y + SKY_H * 0.5 - far * 108.0
+    let per = city_period(layer, depth)
+    let period = per.0
+    let count = per.1
+    let chance = city_tower_chance(layer)
+    let off = wrapf(scroll, period)
+    for tile in 0..3u64 {
+        let shift = (tile.to_f32() - 1.0) * period - off + SKY_W * 0.5
+        let r = rw_core.rng_new(city_layer_seed(layer))
+        let mut_x: f32 = 0.0
+        for _ in 0..count {
+            let b = city_roll(mut r, depth, chance)
+            let sx = mut_x + shift
+            mut_x += b.w + b.gap
+            if sx + b.w < -60.0 || sx > SKY_W + 60.0 { continue }
+            draw_city_building(mut c, sx, b, depth, base_y, pal, col, bottom, ink, air, rim, presence)
+        }
+    }
+}
+
+priv fn draw_city_backdrop(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32) {
+    draw_city_layer(mut c, pal, presence, cam_x, cam_y, 0u64, 0.15, 0.92)
+    draw_city_layer(mut c, pal, presence, cam_x, cam_y, 1u64, 0.45, 0.82)
+    draw_city_layer(mut c, pal, presence, cam_x, cam_y, 2u64, 0.80, 0.68)
+}
+
+// ---------------------------------------------------------------- meadow
+
+priv fn draw_meadow_layer(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, layer: u64, depth: f32, parallax: f32, time: f32) {
+    let far = (1.0 - depth) * 0.84
+    let look = rw_content.look_for(.Meadow)
+    let white = rw_core.rgb(1.0, 1.0, 1.0)
+    let hill = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.24 + depth * 0.26), pal, far * 0.85)
+    let hill_hi = nuance(rw_core.mix(look.terrain_day, look.accent_day, 0.14), pal, far * 0.55)
+    let trunk = nuance(rw_core.rgb(0.34, 0.25, 0.24), pal, far * 0.35)
+    let leaf = nuance(rw_core.mix(look.terrain_day, white, 0.06), pal, far * 0.52)
+    let leaf_dark = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.38), pal, far * 0.62)
+    let blossom = nuance(look.accent_day, pal, far * 0.40)
+    let band = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.62), pal, far * 0.75)
+    let base_y = (530.0 - layer.to_f32() * 30.0) - cam_y + SKY_H * 0.5 - (1.0 - depth) * 166.0
+    let scroll = cam_x * (1.0 - parallax)
+    let band_a = rw_core.clamp01(presence * 2.4)
+    if base_y + 2.0 < SKY_H + 80.0 && band_a > 0.01 {
+        rw_render.alpha_push(mut c, band_a)
+        rw_render.rect(mut c, -20.0, base_y + 2.0, SKY_W + 40.0, SKY_H - base_y + 90.0, band)
+        rw_render.alpha_pop(mut c)
+    }
+    let step: f32 = 210.0
+    let off = wrapf(scroll, step)
+    for i in 0..8u64 {
+        let slot = (i.to_f32() * step - off) + step * 0.25
+        let seed = rw_core.mix64(i * 613u64 + layer * 31u64 + 9u64)
+        let a = detail_alpha(seed, presence)
+        if a <= 0.01 { continue }
+        if slot < -150.0 || slot > SKY_W + 150.0 { continue }
+        if a < 0.99 { rw_render.alpha_push(mut c, a) }
+        let hx = slot + (rw_core.hash01(seed + 92u64) - 0.5) * 60.0
+        let rx = 150.0 + rw_core.hash01(seed + 93u64) * 90.0
+        let ry = 34.0 + depth * 34.0 + rw_core.hash01(seed + 94u64) * 18.0
+        rw_render.ellipse(mut c, hx, base_y + 26.0, rx, ry, hill)
+        rw_render.ellipse(mut c, hx - rx * 0.22, base_y + 8.0, rx * 0.52, ry * 0.48, rw_core.rgba(hill_hi.r, hill_hi.g, hill_hi.b, 0.30))
+        let th = 44.0 + depth * 26.0 + rw_core.hash01(seed + 95u64) * 26.0
+        let cr = 16.0 + depth * 15.0 + rw_core.hash01(seed + 96u64) * 7.0
+        let tx = slot + (rw_core.hash01(seed + 97u64) - 0.5) * 40.0
+        let top = base_y + 16.0 - th
+        let tw = 5.0 + depth * 5.0
+        rw_render.round_rect(mut c, tx - tw * 0.5, top + cr, tw, th + 18.0, tw * 0.5, trunk)
+        rw_render.circle(mut c, tx - cr * 0.62, top + cr * 1.16, cr * 0.72, leaf_dark)
+        rw_render.circle(mut c, tx + cr * 0.62, top + cr * 1.08, cr * 0.76, leaf)
+        rw_render.circle(mut c, tx, top + cr * 0.72, cr, leaf)
+        if rw_core.hash01(seed + 98u64) < 0.48 {
+            let br = 2.2 + depth * 2.0
+            rw_render.circle(mut c, tx - cr * 0.38, top + cr * 0.62, br, blossom)
+            rw_render.circle(mut c, tx + cr * 0.44, top + cr * 0.98, br * 0.86, blossom)
+            rw_render.circle(mut c, tx + cr * 0.08, top + cr * 1.28, br * 0.82, blossom)
+        }
+        if a < 0.99 { rw_render.alpha_pop(mut c) }
+    }
+    let _ = time
+}
+
+priv fn draw_meadow_backdrop(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, time: f32) {
+    draw_meadow_layer(mut c, pal, presence, cam_x, cam_y, 0u64, 0.15, 0.92, time)
+    draw_meadow_layer(mut c, pal, presence, cam_x, cam_y, 1u64, 0.45, 0.82, time)
+    draw_meadow_layer(mut c, pal, presence, cam_x, cam_y, 2u64, 0.80, 0.68, time)
+    let look = rw_content.look_for(.Meadow)
+    let petals = rw_core.with_a(look.particle_a, 0.55 * rw_core.clamp01(presence))
+    for i in 0..10u64 {
+        let seed = rw_core.mix64(i * 191u64 + 33u64)
+        let px = wrapf(rw_core.hash01(seed) * SKY_W + time * (6.0 + i.to_f32()) - cam_x * 0.2, SKY_W)
+        let py = 150.0 + rw_core.hash01(seed + 1u64) * 260.0 + std.f32.sin(time * 1.1 + i.to_f32()) * 12.0
+        rw_render.circle(mut c, px, py, 2.2, petals)
+    }
+}
+
+// ---------------------------------------------------------------- grove
+
+priv fn draw_grove_layer(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, layer: u64, depth: f32, parallax: f32, time: f32) {
+    let far = (1.0 - depth) * 0.86
+    let look = rw_content.look_for(.Grove)
+    let hill = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.48 + depth * 0.20), pal, far * 0.85)
+    let trunk = nuance(rw_core.rgb(0.28, 0.18, 0.17), pal, far * 0.35)
+    let leaf_a = nuance(look.particle_a, pal, far * 0.45)
+    let leaf_b = nuance(look.particle_b, pal, far * 0.50)
+    let leaf_c = nuance(rw_core.mix(look.particle_a, look.deep_day, 0.34), pal, far * 0.55)
+    let pine = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.26), pal, far * 0.50)
+    let band = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.68), pal, far * 0.75)
+    let base_y = (530.0 - layer.to_f32() * 30.0) - cam_y + SKY_H * 0.5 - (1.0 - depth) * 166.0
+    let scroll = cam_x * (1.0 - parallax)
+    let band_a = rw_core.clamp01(presence * 2.4)
+    if base_y + 2.0 < SKY_H + 80.0 && band_a > 0.01 {
+        rw_render.alpha_push(mut c, band_a)
+        rw_render.rect(mut c, -20.0, base_y + 2.0, SKY_W + 40.0, SKY_H - base_y + 90.0, band)
+        rw_render.alpha_pop(mut c)
+    }
+    let step: f32 = 180.0
+    let off = wrapf(scroll, step)
+    for i in 0..8u64 {
+        let slot = (i.to_f32() * step - off) + step * 0.25
+        let seed = rw_core.mix64(i * 419u64 + layer * 51u64 + 2u64)
+        let a = detail_alpha(seed, presence)
+        if a <= 0.01 || slot < -140.0 || slot > SKY_W + 140.0 { continue }
+        if a < 0.99 { rw_render.alpha_push(mut c, a) }
+        let tx = slot + (rw_core.hash01(seed + 71u64) - 0.5) * 46.0
+        let th = 56.0 + depth * 34.0 + rw_core.hash01(seed + 72u64) * 34.0
+        let cr = 18.0 + depth * 16.0 + rw_core.hash01(seed + 73u64) * 8.0
+        let top = base_y + 14.0 - th
+        let tw = 5.0 + depth * 6.0
+        rw_render.round_rect(mut c, tx - tw * 0.5, top + cr, tw, th + 24.0, tw * 0.5, trunk)
+        if rw_core.hash01(seed + 74u64) < 0.36 {
+            let pw = 16.0 + depth * 14.0
+            let ph = th * 0.86
+            rw_render.tri(mut c, tx, top, tx + pw, top + ph * 0.44, tx - pw, top + ph * 0.44, pine)
+            rw_render.tri(mut c, tx, top + ph * 0.24, tx + pw * 0.86, top + ph * 0.72, tx - pw * 0.86, top + ph * 0.72, pine)
+            rw_render.tri(mut c, tx, top + ph * 0.48, tx + pw * 0.72, top + ph, tx - pw * 0.72, top + ph, pine)
+        } else {
+            rw_render.circle(mut c, tx - cr * 0.60, top + cr * 1.12, cr * 0.74, leaf_c)
+            rw_render.circle(mut c, tx + cr * 0.62, top + cr * 1.06, cr * 0.78, leaf_a)
+            rw_render.circle(mut c, tx, top + cr * 0.68, cr, leaf_b)
+        }
+        rw_render.ellipse(mut c, slot, base_y + 26.0, 130.0, 26.0 + depth * 18.0, hill)
+        if a < 0.99 { rw_render.alpha_pop(mut c) }
+    }
+    let glow = rw_core.clampf(1.25 - pal.ambient, 0.25, 1.0)
+    if layer == 2u64 && glow > 0.05 {
+        for i in 0..4u64 {
+            let lx = ((i.to_f32() * 260.0 + 120.0 - off * 1.5) % (SKY_W + 200.0)) - 100.0
+            let ly = base_y - 20.0 - rw_core.hash01(i * 17u64 + 3u64) * 12.0
+            let flick = 0.86 + 0.14 * std.f32.sin(time * 2.1 + i.to_f32())
+            rw_render.rect(mut c, lx - 1.4, ly - 56.0, 2.8, 56.0, trunk)
+            rw_render.glow(mut c, lx, ly, 34.0 + glow * 10.0, rw_core.rgba(1.0, 0.78, 0.40, 0.24 * glow * flick))
+            rw_render.glow(mut c, lx, ly, 14.0, rw_core.rgba(1.0, 0.78, 0.40, 0.42 * glow * flick))
+            rw_render.circle(mut c, lx, ly, 4.6, rw_core.rgb(1.0, 0.82, 0.48))
+        }
+    }
+}
+
+priv fn draw_grove_backdrop(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, time: f32) {
+    draw_grove_layer(mut c, pal, presence, cam_x, cam_y, 0u64, 0.15, 0.92, time)
+    draw_grove_layer(mut c, pal, presence, cam_x, cam_y, 1u64, 0.45, 0.82, time)
+    draw_grove_layer(mut c, pal, presence, cam_x, cam_y, 2u64, 0.80, 0.68, time)
+}
+
+// ---------------------------------------------------------------- shore
+
+priv fn draw_shore_backdrop(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, time: f32) {
+    let _ = cam_y
+    let a = rw_core.clamp01(presence)
+    let look = rw_content.look_for(.Shore)
+    let horizon = 338.0
+    let water_top = nuance(rw_core.mix(look.deep_day, look.day_top, 0.36), pal, 0.14)
+    let water_bottom = nuance(rw_core.mix(look.deep_day, look.night_top, 0.18), pal, 0.02)
+    rw_render.alpha_push(mut c, a)
+    rw_render.grad_rect(mut c, -12.0, horizon, SKY_W + 24.0, SKY_H - horizon + 40.0, water_top, water_bottom)
+    rw_render.rect(mut c, -12.0, horizon - 1.5, SKY_W + 24.0, 3.0, rw_core.rgba(0.88, 0.94, 1.0, 0.28))
+    let cx = pal.sun_x * SKY_W
+    let refl_col = if pal.is_day { rw_core.mix(rw_core.rgb(1.0, 0.95, 0.80), pal.accent, 0.30) } else { rw_core.rgb(0.82, 0.88, 1.0) }
+    let refl = if pal.is_day { rw_core.clampf(0.26 + 0.24 * pal.light + 0.25 * pal.haze, 0.0, 0.68) } else { rw_core.clampf(0.20 + 0.24 * pal.star, 0.0, 0.56) }
+    rw_render.glow(mut c, cx, horizon, 136.0, rw_core.rgba(refl_col.r, refl_col.g, refl_col.b, 0.42 * refl))
+    for i in 0..24u64 {
+        let t = rw_core.hash01(i * 13u64)
+        let phase = time * 1.6 + i.to_f32() * 2.4
+        let y = horizon + 3.0 + t * t * 180.0 + std.f32.sin(phase) * 1.8
+        let sway = std.f32.sin(phase * 0.65) * 6.0 + (rw_core.hash01(i * 13u64 + 1u64) - 0.5) * (68.0 + t * 110.0)
+        let w = (4.0 + rw_core.hash01(i * 13u64 + 2u64) * 20.0) * (0.8 + 0.35 * std.f32.cos(phase))
+        let wa = refl * (0.94 - t * 0.38) * (0.68 + 0.32 * std.f32.sin(phase))
+        rw_render.ellipse(mut c, cx + sway, y, w, 0.8 + t * 0.65, rw_core.rgba(refl_col.r, refl_col.g, refl_col.b, rw_core.clamp01(wa)))
+    }
+    for row in 0..8u64 {
+        let y = horizon + 18.0 + row.to_f32() * 23.0
+        for j in 0..4u64 {
+            let x = ((j.to_f32() * 193.0 + row.to_f32() * 127.0 + time * (9.0 + row.to_f32() * 4.0) - cam_x * 0.1) % (SKY_W + 140.0)) - 70.0
+            let tw = 16.0 + (row % 3u64).to_f32() * 9.0 + rw_core.hash01(row * 31u64 + j * 7u64 + 5u64) * 16.0
+            let wy = y + std.f32.sin(time * 0.9 + row.to_f32() * 1.3 + j.to_f32()) * 2.2
+            rw_render.round_rect(mut c, x, wy, tw, 2.0, 1.0, rw_core.rgba(0.92, 0.97, 1.0, 0.08 + row.to_f32() * 0.01))
+        }
+    }
+    rw_render.alpha_pop(mut c)
+}
+
+// ---------------------------------------------------------------- aurora
+
+priv fn aurora_pill(mut c: CmdBuf, x: f32, y: f32, rx: f32, ry: f32, col: rw_core.Color, a: f32) {
+    if a <= 0.004 || ry <= 0.4 || rx <= 0.4 { return }
+    rw_render.push_xform(mut c, x, y, 0.0, 1.0, ry / rx)
+    rw_render.glow(mut c, 0.0, 0.0, rx, rw_core.rgba(col.r, col.g, col.b, rw_core.clamp01(a)))
+    rw_render.pop(mut c)
+}
+
+priv fn draw_aurora_ribbons(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, time: f32) {
+    let darkness = 1.0 - rw_core.clamp01((pal.ambient - 0.16) / 0.62)
+    if darkness < 0.03 { return }
+    let green = rw_core.rgb(0.24, 1.0, 0.60)
+    let cyan = rw_core.rgb(0.28, 0.86, 1.0)
+    let violet = rw_core.rgb(0.56, 0.40, 1.0)
+    let scale = darkness * rw_core.clamp01(presence)
+    for b in 0..3u64 {
+        let depth = b.to_f32() / 2.0
+        let base_y = SKY_H * (0.14 + depth * 0.20)
+        let amp = 18.0 + depth * 12.0
+        let band_h = 80.0 + depth * 90.0
+        let speed = 0.09 + depth * 0.07
+        let gain = (0.40 + depth * 0.50) * scale
+        for i in 0..11u64 {
+            let x = -40.0 + i.to_f32() * 104.0 + std.f32.sin(time * 0.2 + b.to_f32()) * 20.0
+            let wob = std.f32.sin(x * 0.006 + time * speed + b.to_f32() * 1.7) * amp
+            let fold = 0.5 + 0.5 * std.f32.sin(x * 0.014 + time * speed * 2.2 + b.to_f32() * 2.1)
+            let y = base_y + wob
+            let h = band_h * (0.38 + 0.62 * fold)
+            let a = gain * (0.35 + 0.65 * fold)
+            aurora_pill(mut c, x, y - h * 0.18, 78.0, h * 0.34, green, a * 0.42)
+            aurora_pill(mut c, x, y - h * 0.52, 66.0, h * 0.32, cyan, a * 0.22)
+            aurora_pill(mut c, x, y - h * 0.86, 58.0, h * 0.28, violet, a * 0.16)
+        }
+    }
+}
+
+priv fn draw_aurora_backdrop(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, time: f32) {
+    let _ = cam_y
+    let a = rw_core.clamp01(presence)
+    if a > 0.01 {
+        rw_render.alpha_push(mut c, a)
+        draw_aurora_ribbons(mut c, pal, presence, time)
+        rw_render.alpha_pop(mut c)
+    }
+    let peak = rw_core.mix(pal.sky, pal.terrain, 0.22)
+    let far_peak = rw_core.mix(pal.sky, pal.terrain, 0.45)
+    let snow = rw_core.mix(pal.terrain, rw_core.rgb(1.0, 1.0, 1.0), 0.28)
+    let scroll = cam_x * 0.05
+    for layer in 0..2u64 {
+        let step: f32 = if layer == 0u64 { 300.0 } else { 220.0 }
+        let off = wrapf(scroll * (1.0 + layer.to_f32() * 0.8), step)
+        let base = if layer == 0u64 { 470.0 } else { 492.0 }
+        let col = if layer == 0u64 { far_peak } else { peak }
+        for i in 0..7u64 {
+            let x = i.to_f32() * step - off + 40.0
+            let seed = rw_core.mix64(i * 733u64 + layer * 71u64 + 3u64)
+            let da = detail_alpha(seed, presence)
+            if da <= 0.01 { continue }
+            if da < 0.99 { rw_render.alpha_push(mut c, da) }
+            let peak_h = 130.0 + rw_core.hash01(seed) * 90.0
+            rw_render.tri(mut c, x - step * 0.55, base, x + step * 0.55, base, x, base - peak_h, col)
+            rw_render.tri(mut c, x - step * 0.17, base - peak_h * 0.62, x + step * 0.17, base - peak_h * 0.62, x, base - peak_h, snow)
+            if da < 0.99 { rw_render.alpha_pop(mut c) }
+        }
+    }
+}
+
+// ================================================================ rich rain_world backdrops
+
+priv fn scene_seed(layer: u64) -> u64 { 0xA5A500000001u64 + layer }
+priv fn scene_chance(depth: f32) -> f32 { if depth > 0.6 { 0.75 } else { 0.55 } }
+
+priv fn scene_period(layer: u64, depth: f32) -> (f32, u64) {
+    let r = rw_core.rng_new(scene_seed(layer))
+    let chance = scene_chance(depth)
+    let mut_x: f32 = 0.0
+    let mut_n: u64 = 0u64
+    while mut_x < 2400.0 && mut_n < 40u64 {
+        let b = city_roll(mut r, depth, chance)
+        mut_x += b.w + b.gap
+        mut_n += 1u64
+    }
+    (mut_x, mut_n)
+}
+
+priv fn scene_base(layer: u64, depth: f32, cam_y: f32) -> f32 {
+    let y_off = 530.0 - layer.to_f32() * 30.0
+    y_off - cam_y + SKY_H * 0.5 - (1.0 - depth) * 166.0
+}
+
+priv fn draw_meadow_rich_layer(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, layer: u64, depth: f32, parallax: f32) {
+    let base_y = scene_base(layer, depth, cam_y)
+    let scroll = cam_x * (1.0 - parallax)
+    let far = (1.0 - depth) * 0.84
+    let look = rw_content.look_for(.Meadow)
+    let white = rw_core.rgb(1.0, 1.0, 1.0)
+    let hill = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.24 + depth * 0.26), pal, far * 0.85)
+    let hill_hi = nuance(rw_core.mix(look.terrain_day, look.accent_day, 0.14), pal, far * 0.55)
+    let trunk = nuance(rw_core.rgb(0.34, 0.25, 0.24), pal, far * 0.35)
+    let leaf = nuance(rw_core.mix(look.terrain_day, white, 0.06), pal, far * 0.52)
+    let leaf_dark = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.38), pal, far * 0.62)
+    let blossom = nuance(look.accent_day, pal, far * 0.40)
+    let band = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.62), pal, far * 0.75)
+    let band_a = rw_core.clamp01(presence * 2.4)
+    if base_y + 2.0 < SKY_H + 80.0 && band_a > 0.01 {
+        if band_a < 0.99 { rw_render.alpha_push(mut c, band_a) }
+        rw_render.rect(mut c, -20.0, base_y + 2.0, SKY_W + 40.0, SKY_H - base_y + 90.0, band)
+        if band_a < 0.99 { rw_render.alpha_pop(mut c) }
+    }
+    let per = scene_period(layer, depth)
+    let period = per.0
+    let count = per.1
+    let chance = scene_chance(depth)
+    let off = wrapf(scroll, period)
+    for tile in 0..3u64 {
+        let shift = (tile.to_f32() - 1.0) * period - off + SKY_W * 0.5
+        let r = rw_core.rng_new(scene_seed(layer))
+        let mut_x: f32 = 0.0
+        for _ in 0..count {
+            let b = city_roll(mut r, depth, chance)
+            let sx = mut_x + shift
+            let layer_x = mut_x + tile.to_f32() * period
+            mut_x += b.w + b.gap
+            if sx + b.w < -100.0 || sx > SKY_W + 100.0 { continue }
+            let seed = std.f32.to_bits(layer_x).to_u64() + 53u64
+            let h1 = rw_core.hash01(seed + 3u64)
+            let item_a = detail_alpha_s(seed, presence, 29u64)
+            if h1 >= 0.80 || item_a <= 0.01 { continue }
+            if item_a < 0.99 { rw_render.alpha_push(mut c, item_a) }
+            let tx = sx + b.w * (0.22 + rw_core.hash01(seed + 7u64) * 0.56)
+            let th = 36.0 + b.h * (0.20 + depth * 0.22) + rw_core.hash01(seed + 9u64) * 28.0
+            let cr = 15.0 + depth * 17.0 + rw_core.hash01(seed + 11u64) * 7.0
+            let top = base_y - th
+            let tw = 4.0 + depth * 6.0
+            rw_render.round_rect(mut c, tx - tw * 0.5, top + cr, tw, base_y - top + 36.0, tw * 0.5, trunk)
+            rw_render.circle(mut c, tx - cr * 0.62, top + cr * 1.16, cr * 0.72, leaf_dark)
+            rw_render.circle(mut c, tx + cr * 0.62, top + cr * 1.08, cr * 0.76, leaf)
+            rw_render.circle(mut c, tx, top + cr * 0.72, cr, leaf)
+            rw_render.circle(mut c, tx - cr * 0.22, top + cr * 0.46, cr * 0.52, rw_core.rgba(rw_core.clamp01(leaf.r * 1.06), rw_core.clamp01(leaf.g * 1.06), rw_core.clamp01(leaf.b * 1.04), 0.55))
+            if h1 < 0.44 {
+                let br = 2.0 + depth * 2.2
+                rw_render.circle(mut c, tx - cr * 0.38, top + cr * 0.62, br, rw_core.with_a(blossom, 0.95))
+                rw_render.circle(mut c, tx + cr * 0.44, top + cr * 0.98, br * 0.86, rw_core.with_a(blossom, 0.90))
+                rw_render.circle(mut c, tx + cr * 0.08, top + cr * 1.28, br * 0.82, rw_core.with_a(blossom, 0.86))
+                rw_render.circle(mut c, tx - cr * 0.16, top + cr * 0.98, br * 0.72, rw_core.with_a(blossom, 0.82))
+            }
+            if item_a < 0.99 { rw_render.alpha_pop(mut c) }
+        }
+    }
+    for tile in 0..3u64 {
+        let shift = (tile.to_f32() - 1.0) * period - off + SKY_W * 0.5
+        let r = rw_core.rng_new(scene_seed(layer))
+        let mut_x: f32 = 0.0
+        for _ in 0..count {
+            let b = city_roll(mut r, depth, chance)
+            let sx = mut_x + shift
+            let layer_x = mut_x + tile.to_f32() * period
+            mut_x += b.w + b.gap
+            if sx + b.w < -110.0 || sx > SKY_W + 110.0 { continue }
+            let hill_seed = std.f32.to_bits(layer_x).to_u64() + 53u64
+            let hill_a = detail_alpha_s(hill_seed, presence, 41u64)
+            if hill_a <= 0.01 { continue }
+            if hill_a < 0.99 { rw_render.alpha_push(mut c, hill_a) }
+            let cx = sx + b.w * 0.5
+            let rx = b.w * 0.86 + 58.0
+            let ry = 26.0 + b.h * (0.16 + depth * 0.18) + 22.0
+            rw_render.ellipse(mut c, cx, base_y + 24.0, rx, ry, hill)
+            rw_render.ellipse(mut c, cx - rx * 0.22, base_y + 8.0, rx * 0.54, ry * 0.50, rw_core.rgba(hill_hi.r, hill_hi.g, hill_hi.b, 0.30))
+            if hill_a < 0.99 { rw_render.alpha_pop(mut c) }
+        }
+    }
+}
+
+priv fn draw_grove_rich_layer(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, layer: u64, depth: f32, parallax: f32) {
+    let base_y = scene_base(layer, depth, cam_y)
+    let scroll = cam_x * (1.0 - parallax)
+    let far = (1.0 - depth) * 0.86
+    let look = rw_content.look_for(.Grove)
+    let hill = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.48 + depth * 0.20), pal, far * 0.85)
+    let hill_hi = nuance(rw_core.mix(look.terrain_day, look.particle_b, 0.26), pal, far * 0.58)
+    let trunk = nuance(rw_core.rgb(0.28, 0.18, 0.17), pal, far * 0.35)
+    let leaf_a = nuance(look.particle_a, pal, far * 0.45)
+    let leaf_b = nuance(look.particle_b, pal, far * 0.50)
+    let leaf_c = nuance(rw_core.mix(look.particle_a, look.deep_day, 0.34), pal, far * 0.55)
+    let pine = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.26), pal, far * 0.50)
+    let lantern = nuance(rw_core.mix(rw_core.rgb(1.0, 0.78, 0.40), look.accent_day, 0.24), pal, far * 0.10)
+    let band = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.68), pal, far * 0.75)
+    let band_a = rw_core.clamp01(presence * 2.4)
+    if base_y + 2.0 < SKY_H + 80.0 && band_a > 0.01 {
+        if band_a < 0.99 { rw_render.alpha_push(mut c, band_a) }
+        rw_render.rect(mut c, -20.0, base_y + 2.0, SKY_W + 40.0, SKY_H - base_y + 90.0, band)
+        if band_a < 0.99 { rw_render.alpha_pop(mut c) }
+    }
+    let per = scene_period(layer, depth)
+    let period = per.0
+    let count = per.1
+    let chance = scene_chance(depth)
+    let off = wrapf(scroll, period)
+    for tile in 0..3u64 {
+        let shift = (tile.to_f32() - 1.0) * period - off + SKY_W * 0.5
+        let r = rw_core.rng_new(scene_seed(layer))
+        let mut_x: f32 = 0.0
+        for _ in 0..count {
+            let b = city_roll(mut r, depth, chance)
+            let sx = mut_x + shift
+            let layer_x = mut_x + tile.to_f32() * period
+            mut_x += b.w + b.gap
+            if sx + b.w < -110.0 || sx > SKY_W + 110.0 { continue }
+            let seed = std.f32.to_bits(layer_x).to_u64() + 131u64
+            let h1 = rw_core.hash01(seed + 3u64)
+            let item_a = detail_alpha_s(seed, presence, 31u64)
+            if h1 >= 0.90 || item_a <= 0.01 { continue }
+            if item_a < 0.99 { rw_render.alpha_push(mut c, item_a) }
+            let tx = sx + b.w * (0.20 + rw_core.hash01(seed + 7u64) * 0.60)
+            let th = 50.0 + b.h * (0.26 + depth * 0.22) + rw_core.hash01(seed + 9u64) * 32.0
+            let cr = 18.0 + depth * 18.0 + rw_core.hash01(seed + 11u64) * 8.0
+            let top = base_y - th
+            let tw = 5.0 + depth * 7.0
+            rw_render.round_rect(mut c, tx - tw * 0.5, top + cr, tw, base_y - top + 38.0, tw * 0.5, trunk)
+            if rw_core.hash01(seed + 17u64) < 0.34 {
+                let pw = 17.0 + depth * 15.0
+                let ph = th * 0.86
+                rw_render.tri(mut c, tx, top, tx + pw, top + ph * 0.44, tx - pw, top + ph * 0.44, pine)
+                rw_render.tri(mut c, tx, top + ph * 0.24, tx + pw * 0.86, top + ph * 0.72, tx - pw * 0.86, top + ph * 0.72, rw_core.rgba(pine.r * 0.92, pine.g * 0.92, pine.b * 0.92, 1.0))
+                rw_render.tri(mut c, tx, top + ph * 0.48, tx + pw * 0.72, top + ph, tx - pw * 0.72, top + ph, rw_core.rgba(pine.r * 0.84, pine.g * 0.84, pine.b * 0.84, 1.0))
+            } else {
+                rw_render.circle(mut c, tx - cr * 0.60, top + cr * 1.12, cr * 0.74, leaf_c)
+                rw_render.circle(mut c, tx + cr * 0.62, top + cr * 1.06, cr * 0.78, leaf_a)
+                rw_render.circle(mut c, tx, top + cr * 0.68, cr, leaf_b)
+                rw_render.circle(mut c, tx - cr * 0.18, top + cr * 0.48, cr * 0.50, rw_core.rgba(rw_core.clamp01(leaf_b.r * 1.08), rw_core.clamp01(leaf_b.g * 1.08), rw_core.clamp01(leaf_b.b * 1.08), 0.60))
+                rw_render.circle(mut c, tx + cr * 0.30, top + cr * 1.24, cr * 0.34, rw_core.with_a(leaf_a, 0.92))
+            }
+            if item_a < 0.99 { rw_render.alpha_pop(mut c) }
+        }
+    }
+    for tile in 0..3u64 {
+        let shift = (tile.to_f32() - 1.0) * period - off + SKY_W * 0.5
+        let r = rw_core.rng_new(scene_seed(layer))
+        let mut_x: f32 = 0.0
+        for _ in 0..count {
+            let b = city_roll(mut r, depth, chance)
+            let sx = mut_x + shift
+            let layer_x = mut_x + tile.to_f32() * period
+            mut_x += b.w + b.gap
+            if sx + b.w < -110.0 || sx > SKY_W + 110.0 { continue }
+            let hill_seed = std.f32.to_bits(layer_x).to_u64() + 131u64
+            let hill_a = detail_alpha_s(hill_seed, presence, 43u64)
+            if hill_a <= 0.01 { continue }
+            if hill_a < 0.99 { rw_render.alpha_push(mut c, hill_a) }
+            let cx = sx + b.w * 0.5
+            let rx = b.w * 0.86 + 58.0
+            let ry = 22.0 + b.h * (0.12 + depth * 0.12) + 20.0
+            rw_render.ellipse(mut c, cx, base_y + 26.0, rx, ry, hill)
+            rw_render.ellipse(mut c, cx - rx * 0.20, base_y + 12.0, rx * 0.50, ry * 0.48, rw_core.rgba(hill_hi.r, hill_hi.g, hill_hi.b, 0.24))
+            if hill_a < 0.99 { rw_render.alpha_pop(mut c) }
+        }
+    }
+    if depth > 0.55 {
+        let glow = rw_core.clampf(1.25 - pal.ambient, 0.25, 1.0)
+        for tile in 0..3u64 {
+            let shift = (tile.to_f32() - 1.0) * period - off + SKY_W * 0.5
+            let r = rw_core.rng_new(scene_seed(layer))
+            let mut_x: f32 = 0.0
+            for _ in 0..count {
+                let b = city_roll(mut r, depth, chance)
+                let sx = mut_x + shift
+                let layer_x = mut_x + tile.to_f32() * period
+                mut_x += b.w + b.gap
+                if sx + b.w < -80.0 || sx > SKY_W + 80.0 { continue }
+                let seed = std.f32.to_bits(layer_x).to_u64() + 271u64
+                let lamp_a = detail_alpha_s(seed, presence, 47u64)
+                if rw_core.hash01(seed + 5u64) >= 0.55 || lamp_a <= 0.01 { continue }
+                if lamp_a < 0.99 { rw_render.alpha_push(mut c, lamp_a) }
+                let lx = sx + b.w * (0.26 + rw_core.hash01(seed + 8u64) * 0.48)
+                let ly = base_y - 16.0 - rw_core.hash01(seed + 11u64) * 14.0
+                let sink = 58.0
+                rw_render.rect(mut c, lx - 1.4, ly - sink, 2.8, sink, rw_core.with_a(trunk, 0.85))
+                rw_render.round_rect(mut c, lx - 8.0, ly - sink, 16.0, 3.0, 1.5, rw_core.with_a(trunk, 0.85))
+                rw_render.line(mut c, lx, ly - sink + 2.0, lx, ly - 8.0, 1.6, rw_core.with_a(trunk, 0.80))
+                let flick = 0.86 + 0.14 * std.f32.sin(pal.progress * 36.0 + rw_core.hash01(seed + 41u64) * 6.28)
+                rw_render.glow(mut c, lx, ly, 34.0 + glow * 12.0, rw_core.rgba(lantern.r, lantern.g, lantern.b, 0.24 * glow * flick))
+                rw_render.glow(mut c, lx, ly, 14.0, rw_core.rgba(lantern.r, lantern.g, lantern.b, 0.42 * glow * flick))
+                rw_render.circle(mut c, lx, ly, 4.6, rw_core.with_a(lantern, 0.96))
+                rw_render.circle(mut c, lx - 1.2, ly - 1.2, 1.7, rw_core.rgba(1.0, 0.96, 0.84, 0.75))
+                if lamp_a < 0.99 { rw_render.alpha_pop(mut c) }
+            }
+        }
+    }
+}
+
+priv fn draw_shore_islands_rich(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, depth: f32, parallax: f32) {
+    let horizon = SKY_H * 0.55
+    let scroll = cam_x * (1.0 - parallax)
+    let look = rw_content.look_for(.Shore)
+    let island = nuance(rw_core.mix(look.deep_day, look.terrain_day, 0.10), pal, 0.16 + (1.0 - depth) * 0.30)
+    let palm = nuance(rw_core.mix(look.deep_day, look.night_top, 0.28), pal, 0.26 + (1.0 - depth) * 0.24)
+    let iy = horizon + 3.0
+    let per = scene_period(1u64, depth)
+    let period = per.0
+    let count = per.1
+    let chance = scene_chance(depth)
+    let off = wrapf(scroll, period)
+    for tile in 0..3u64 {
+        let shift = (tile.to_f32() - 1.0) * period - off + SKY_W * 0.5
+        let r = rw_core.rng_new(scene_seed(1u64))
+        let mut_x: f32 = 0.0
+        for _ in 0..count {
+            let b = city_roll(mut r, depth, chance)
+            let sx = mut_x + shift
+            let layer_x = mut_x + tile.to_f32() * period
+            mut_x += b.w + b.gap
+            if sx + b.w < -140.0 || sx > SKY_W + 140.0 { continue }
+            let seed = std.f32.to_bits(layer_x).to_u64() + 419u64
+            let item_a = detail_alpha_s(seed, presence, 73u64)
+            if rw_core.hash01(seed + 2u64) > 0.42 || item_a <= 0.01 { continue }
+            if item_a < 0.99 { rw_render.alpha_push(mut c, item_a) }
+            let cx = sx + b.w * 0.5
+            let rx = b.w * 0.42 + 22.0
+            let ry = 6.0 + depth * 4.0 + b.h * 0.02
+            rw_render.ellipse(mut c, cx, iy, rx, ry, island)
+            rw_render.ellipse(mut c, cx - rx * 0.20, iy - ry * 0.20, rx * 0.55, ry * 0.45, rw_core.rgba(rw_core.clamp01(island.r * 1.12), rw_core.clamp01(island.g * 1.12), rw_core.clamp01(island.b * 1.12), 0.40))
+            if rw_core.hash01(seed + 5u64) < 0.55 {
+                let px = cx + (rw_core.hash01(seed + 8u64) - 0.5) * rx * 0.7
+                let top_x = px + 5.0
+                let top_y = iy - 20.0
+                rw_render.quad(mut c, px, iy + 2.0, px + 1.0, iy - 10.0, top_x, top_y, 2.6, rw_core.with_a(palm, 0.95))
+                rw_render.quad(mut c, top_x, top_y, top_x - 6.0, top_y - 4.0, top_x - 11.5, top_y + 3.0, 2.3, rw_core.with_a(palm, 0.92))
+                rw_render.quad(mut c, top_x, top_y, top_x + 5.0, top_y - 5.0, top_x + 11.5, top_y - 1.0, 2.3, rw_core.with_a(palm, 0.92))
+                rw_render.quad(mut c, top_x, top_y, top_x - 1.0, top_y - 8.0, top_x + 3.5, top_y - 13.5, 2.0, rw_core.with_a(palm, 0.90))
+            }
+            if item_a < 0.99 { rw_render.alpha_pop(mut c) }
+        }
+    }
+}
+
+priv fn draw_aurora_rich_layer(mut c: CmdBuf, pal: rw_content.Palette, presence: f32, cam_x: f32, cam_y: f32, layer: u64, depth: f32, parallax: f32) {
+    let base_y = scene_base(layer, depth, cam_y) + (1.0 - depth) * 90.0
+    let scroll = cam_x * (1.0 - parallax)
+    let far = (1.0 - depth) * 0.65
+    let look = rw_content.look_for(.Aurora)
+    let rock = nuance(rw_core.mix(look.deep_day, look.day_top, 0.24 + (1.0 - depth) * 0.26), pal, far * 0.70)
+    let rock_dark = nuance(rw_core.mix(look.deep_day, look.night_top, 0.24), pal, far * 0.70)
+    let snow = rw_core.mix(nuance(look.terrain_day, pal, far * 0.42), rw_core.rgb(0.86, 0.92, 1.0), 0.24)
+    let ridge = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.30), pal, far * 0.58)
+    let pine = nuance(rw_core.mix(look.deep_day, look.terrain_day, 0.32), pal, far * 0.42)
+    let pine_dark = nuance(rw_core.mix(look.night_bottom, look.night_top, 0.30), pal, far * 0.44)
+    let band = nuance(rw_core.mix(look.deep_day, look.night_bottom, 0.36), pal, far * 0.75)
+    let band_a = rw_core.clamp01(presence * 2.4)
+    if base_y + 2.0 < SKY_H + 90.0 && band_a > 0.01 {
+        if band_a < 0.99 { rw_render.alpha_push(mut c, band_a) }
+        rw_render.rect(mut c, -20.0, base_y + 4.0, SKY_W + 40.0, SKY_H - base_y + 100.0, band)
+        if band_a < 0.99 { rw_render.alpha_pop(mut c) }
+    }
+    let per = scene_period(layer, depth)
+    let period = per.0
+    let count = per.1
+    let chance = scene_chance(depth)
+    let off = wrapf(scroll, period)
+    for tile in 0..3u64 {
+        let shift = (tile.to_f32() - 1.0) * period - off + SKY_W * 0.5
+        let r = rw_core.rng_new(scene_seed(layer))
+        let mut_x: f32 = 0.0
+        for _ in 0..count {
+            let b = city_roll(mut r, depth, chance)
+            let sx = mut_x + shift
+            let layer_x = mut_x + tile.to_f32() * period
+            mut_x += b.w + b.gap
+            if depth < 0.62 {
+                if sx + b.w < -150.0 || sx > SKY_W + 150.0 { continue }
+                let peak_seed = std.f32.to_bits(layer_x).to_u64() + 331u64
+                let peak_a = detail_alpha_s(peak_seed, presence, 59u64)
+                if peak_a <= 0.01 { continue }
+                if peak_a < 0.99 { rw_render.alpha_push(mut c, peak_a) }
+                let cx = sx + b.w * 0.5
+                let half = b.w * 0.95 + 92.0
+                let peak_y = base_y - (68.0 + b.h * (0.48 + depth * 0.20) + 34.0)
+                let by = base_y + 18.0
+                rw_render.tri(mut c, cx, peak_y, cx + half, by, cx - half, by, rock)
+                rw_render.tri(mut c, cx, peak_y, cx + half, by, cx + half * 0.16, by, rw_core.with_a(rock_dark, 0.48))
+                let cap_y = peak_y + (by - peak_y) * 0.30
+                let cap_half = half * 0.30
+                rw_render.tri(mut c, cx, peak_y, cx + cap_half, cap_y, cx - cap_half, cap_y, rw_core.rgba(snow.r, snow.g, snow.b, 0.94))
+                rw_render.tri(mut c, cx, peak_y, cx + cap_half * 0.38, cap_y, cx - cap_half, cap_y, rw_core.rgba(rock_dark.r, rock_dark.g, rock_dark.b, 0.22))
+                if peak_a < 0.99 { rw_render.alpha_pop(mut c) }
+            } else {
+                if sx + b.w < -120.0 || sx > SKY_W + 120.0 { continue }
+                let seed = std.f32.to_bits(layer_x).to_u64() + 311u64
+                let item_a = detail_alpha_s(seed, presence, 67u64)
+                if item_a <= 0.01 { continue }
+                if item_a < 0.99 { rw_render.alpha_push(mut c, item_a) }
+                let cx = sx + b.w * 0.5
+                let rx = b.w * 0.88 + 64.0
+                let ry = 24.0 + b.h * 0.12 + 20.0
+                rw_render.ellipse(mut c, cx, base_y + 26.0, rx, ry, ridge)
+                rw_render.ellipse(mut c, cx - rx * 0.20, base_y + 14.0, rx * 0.50, ry * 0.42, rw_core.rgba(snow.r, snow.g, snow.b, 0.42))
+                let pcount = 2u64 + (rw_core.hash01(seed + 3u64) * 1.9).to_u64()
+                for p in 0..pcount {
+                    let px = cx + (rw_core.hash01(seed + 7u64 + p * 13u64) - 0.5) * b.w * 0.85
+                    let ph = 58.0 + rw_core.hash01(seed + 9u64 + p * 17u64) * 36.0
+                    let pw = 12.0 + ph * 0.21
+                    let top = base_y + 6.0 - ph
+                    rw_render.round_rect(mut c, px - 2.0, top + ph * 0.55, 4.0, ph * 0.62, 2.0, rw_core.with_a(pine_dark, 0.95))
+                    rw_render.tri(mut c, px, top, px + pw, top + ph * 0.46, px - pw, top + ph * 0.46, pine)
+                    rw_render.tri(mut c, px, top + ph * 0.24, px + pw * 0.84, top + ph * 0.74, px - pw * 0.84, top + ph * 0.74, pine)
+                    rw_render.tri(mut c, px, top + ph * 0.48, px + pw * 0.68, top + ph, px - pw * 0.68, top + ph, pine)
+                    rw_render.tri(mut c, px, top, px + pw * 0.40, top + ph * 0.22, px - pw * 0.40, top + ph * 0.22, rw_core.rgba(snow.r, snow.g, snow.b, 0.78))
+                }
+                if item_a < 0.99 { rw_render.alpha_pop(mut c) }
+            }
+        }
+    }
+}
+
+priv fn draw_shore_ocean_rich(mut c: CmdBuf, pal: rw_content.Palette, time: f32) {
+    let horizon = SKY_H * 0.55
+    let look = rw_content.look_for(.Shore)
+    let water_top = nuance(rw_core.mix(look.deep_day, look.day_top, 0.36), pal, 0.14)
+    let water_bottom = nuance(rw_core.mix(look.deep_day, look.night_top, 0.18), pal, 0.02)
+    rw_render.grad_rect(mut c, -12.0, horizon, SKY_W + 24.0, SKY_H - horizon + 40.0, water_top, water_bottom)
+    let white = rw_core.rgb(1.0, 1.0, 1.0)
+    let lit = rw_core.mix(pal.sky, white, 0.36)
+    rw_render.round_rect(mut c, -12.0, horizon - 1.5, SKY_W + 24.0, 3.0, 1.5, rw_core.rgba(lit.r, lit.g, lit.b, 0.30))
+    let refl_col = if pal.is_day { rw_core.mix(rw_core.rgb(1.0, 0.95, 0.80), pal.accent, 0.30) } else { rw_core.rgb(0.82, 0.88, 1.0) }
+    let refl = if pal.is_day { rw_core.clampf(0.26 + 0.24 * pal.light + 0.25 * pal.haze, 0.0, 0.68) } else { rw_core.clampf(0.20 + 0.24 * pal.star, 0.0, 0.56) }
+    let cx = pal.sun_x * SKY_W
+    rw_render.glow(mut c, cx, horizon, 136.0, rw_core.rgba(refl_col.r, refl_col.g, refl_col.b, 0.48 * refl))
+    let max_refl = rw_core.minf(180.0, SKY_H - horizon - 18.0)
+    for i in 0..80u64 {
+        let t = rw_core.hash01(i * 13u64)
+        let phase = time * 1.6 + i.to_f32() * 2.4
+        let y = horizon + 3.0 + t * t * max_refl + std.f32.sin(phase) * 1.8
+        let sway = std.f32.sin(phase * 0.65) * 6.0 + (rw_core.hash01(i * 13u64 + 1u64) - 0.5) * (68.0 + t * 110.0)
+        let w = (4.0 + rw_core.hash01(i * 13u64 + 2u64) * 20.0) * (0.8 + 0.35 * std.f32.cos(phase))
+        let a = refl * (0.94 - t * 0.38) * (0.68 + 0.32 * std.f32.sin(phase))
+        rw_render.ellipse(mut c, cx + sway, y, w, 0.8 + t * 0.65, rw_core.rgba(refl_col.r, refl_col.g, refl_col.b, rw_core.clamp01(a)))
+    }
+    let wave_col = rw_core.mix(pal.sky, white, 0.72)
+    for row in 0..10u64 {
+        let y = horizon + 18.0 + row.to_f32() * 23.0
+        if y > SKY_H + 18.0 { continue }
+        for j in 0..5u64 {
+            let x = ((j.to_f32() * 193.0 + row.to_f32() * 127.0 + time * (9.0 + row.to_f32() * 4.0)) % (SKY_W + 140.0)) - 70.0
+            let tw = 16.0 + (row % 3u64).to_f32() * 9.0 + rw_core.hash01(row * 31u64 + j * 7u64 + 5u64) * 16.0
+            let wy = y + std.f32.sin(time * 0.9 + row.to_f32() * 1.3 + j.to_f32()) * 2.2
+            let a = 0.08 + (row.to_f32() / 10.0) * 0.08
+            rw_render.round_rect(mut c, x, wy, tw, 2.0, 1.0, rw_core.rgba(wave_col.r, wave_col.g, wave_col.b, a))
+        }
+    }
+    if pal.star > 0.05 {
+        let max_d = rw_core.minf(140.0, SKY_H - horizon - 24.0)
+        let spark = nuance(look.particle_a, pal, 0.10)
+        for i in 0..16u64 {
+            let x = rw_core.hash01(i * 7u64 + 3u64) * SKY_W + std.f32.sin(time * 0.5 + i.to_f32() * 1.4) * 10.0
+            let y = horizon + 10.0 + rw_core.hash01(i * 5u64 + 9u64) * max_d
+            let tw = 0.45 + 0.55 * std.f32.sin(time * 2.1 + i.to_f32() * 1.9)
+            let a = rw_core.clamp01(pal.star * tw * 0.72)
+            rw_render.glow(mut c, x, y, 11.0, rw_core.rgba(spark.r, spark.g, spark.b, a * 0.24))
+            rw_render.circle(mut c, x, y, 1.5, rw_core.rgba(0.96, 0.99, 1.0, a))
+        }
+    }
+}
+
+priv fn draw_aurora_ribbons_rich(mut c: CmdBuf, pal: rw_content.Palette, time: f32) {
+    let darkness = 1.0 - rw_core.clamp01((pal.ambient - 0.16) / 0.62)
+    if darkness < 0.03 { return }
+    let green = rw_core.rgb(0.24, 1.0, 0.60)
+    let lime = rw_core.rgb(0.66, 1.0, 0.68)
+    let cyan = rw_core.rgb(0.28, 0.86, 1.0)
+    let violet = rw_core.rgb(0.56, 0.40, 1.0)
+    let pink = rw_core.rgb(1.0, 0.46, 0.82)
+    let core = rw_core.rgb(0.84, 1.0, 0.90)
+    for w in 0..4u64 {
+        let wf = w.to_f32()
+        let drift = std.f32.sin(time * (0.07 + wf * 0.013) + wf * 1.9) * SKY_W * 0.10
+        let wx = SKY_W * (0.16 + wf * 0.23) + drift
+        let wy = SKY_H * (0.15 + wf * 0.06)
+        let pulse = 0.7 + 0.3 * std.f32.sin(time * 0.23 + wf * 2.4)
+        let wash_col = if w % 2u64 == 0u64 { green } else if w == 1u64 { cyan } else { violet }
+        aurora_pill(mut c, wx, wy, SKY_W * 0.27, SKY_H * 0.11, wash_col, 0.045 * darkness * pulse)
+    }
+    for h in 0..3u64 {
+        let hf = h.to_f32()
+        let hx = SKY_W * (0.22 + hf * 0.28) + std.f32.sin(time * 0.06 + hf * 1.7) * SKY_W * 0.08
+        let hy = SKY_H * (0.52 + hf * 0.015)
+        let hcol = if h % 2u64 == 0u64 { green } else { cyan }
+        aurora_pill(mut c, hx, hy, SKY_W * 0.30, SKY_H * 0.10, hcol, 0.032 * darkness)
+    }
+    let bands: u64 = 4u64
+    let spacing = 30.0
+    let cols = ((SKY_W + 140.0) / spacing).to_u64() + 1u64
+    for r in 0..bands {
+        let depth = r.to_f32() / (bands - 1u64).to_f32()
+        let ph = rw_core.hash01(r * 37u64 + 11u64) * 6.283
+        let base_y = SKY_H * (0.115 + depth * 0.215) + std.f32.sin(time * 0.17 + ph) * SKY_H * 0.012
+        let amp = SKY_H * (0.028 + depth * 0.026)
+        let band_h = SKY_H * (0.11 + depth * 0.20)
+        let speed = 0.09 + depth * 0.085
+        let gain = (0.42 + depth * 0.58) * darkness
+        let col_rx = spacing * (1.6 + depth * 0.3)
+        let k1 = 0.0031 + depth * 0.0007
+        let k2 = 0.0074 - depth * 0.0011
+        let kf1 = 0.0105 + depth * 0.0026
+        let kf2 = 0.0215 + depth * 0.0049
+        let ks = 0.030 + depth * 0.012
+        let shift = if r == 1u64 { 1.0 } else { 0.0 }
+        let mut_prev_x = -70.0
+        let mut_prev_y = base_y
+        let mut_prev_live = false
+        for col_i in 0..cols {
+            let x = -70.0 + spacing * col_i.to_f32()
+            let wob = std.f32.sin(x * k1 + time * speed + ph) * amp + std.f32.sin(x * k2 - time * speed * 0.62 + ph * 1.7) * amp * 0.46
+            let y = base_y + wob
+            let fold_a = 0.5 + 0.5 * std.f32.sin(x * kf1 + time * speed * 2.4 + ph * 2.1 + std.f32.sin(x * 0.0038 - time * 0.19) * 1.5)
+            let fold_b = 0.5 + 0.5 * std.f32.sin(x * kf2 - time * speed * 3.1 + ph * 0.7)
+            let curtain = fold_a * 0.66 + fold_b * 0.34
+            let raw = rw_core.clamp01((curtain - 0.14) / 0.56)
+            let energy = raw * raw * (3.0 - 2.0 * raw)
+            let breathe = 0.78 + 0.22 * std.f32.sin(x * 0.0042 + time * 0.42 + ph * 3.1)
+            let streak = 0.62 + 0.38 * std.f32.sin(x * ks + time * speed * 3.6 + ph * 1.9 + std.f32.sin(x * 0.011 - time * 0.27) * 1.2)
+            let h = band_h * (0.32 + 0.68 * curtain) * (0.30 + 0.70 * energy) * (0.72 + 0.28 * streak)
+            let a0 = gain * energy * breathe * streak
+            let live = a0 > 0.008
+            if live {
+                let bottom_col = rw_core.mix(rw_core.mix(green, lime, 0.30), cyan, 0.06 * fold_b + shift * 0.14 * fold_b)
+                aurora_pill(mut c, x, y - h * 0.16, col_rx * 1.15, h * 0.42, bottom_col, a0 * 0.40)
+                let mid_col = rw_core.mix(bottom_col, cyan, 0.66 + 0.20 * fold_b)
+                aurora_pill(mut c, x, y - h * 0.54, col_rx, h * 0.40, mid_col, a0 * 0.22)
+                let top_col = rw_core.mix(violet, pink, 0.26 + 0.34 * fold_b)
+                aurora_pill(mut c, x, y - h * 0.88, col_rx * 0.95, h * 0.38, top_col, a0 * 0.19)
+                if depth > 0.45 && energy > 0.30 && col_i % 4u64 == 0u64 {
+                    let lean = std.f32.sin(x * 0.009 + time * 0.35 + ph) * 9.0
+                    let top_y = y - h * (0.46 + 0.30 * fold_b)
+                    rw_render.line(mut c, x, y - 2.0, x + lean, top_y, 1.6 + fold_b * 1.1, rw_core.rgba(core.r, core.g, core.b, a0 * 0.24))
+                }
+            }
+            if mut_prev_live && live {
+                let ra = a0 * 0.30
+                let rim_col = rw_core.mix(lime, core, 0.45)
+                rw_render.line(mut c, mut_prev_x, mut_prev_y, x, y, 18.0, rw_core.rgba(green.r, green.g, green.b, ra * 0.18))
+                rw_render.line(mut c, mut_prev_x, mut_prev_y, x, y, 2.8, rw_core.rgba(rim_col.r, rim_col.g, rim_col.b, ra * 1.05))
+                if depth > 0.45 {
+                    rw_render.line(mut c, mut_prev_x, mut_prev_y, x, y, 7.5, rw_core.rgba(green.r, green.g, green.b, ra * 0.34))
+                }
+            }
+            mut_prev_x = x
+            mut_prev_y = y
+            mut_prev_live = live
+        }
+    }
+}

@@ -1,0 +1,20 @@
+// owns: world draw checks: platforms, props and camps emit commands and cull off-screen platforms
+// reads: rw_render (world), rw_world, rw_content, rw_player
+// writes: nothing
+// invariants: drawing stays inside the buffer and only emits for visible range
+namespace rw_render
+
+test "drawing the home chunk emits platforms and props" {
+    let w = rw_world.world_new(42u64)
+    let _ = rw_world.world_update(mut w, 80.0)
+    let c = cmd_new(131072u64)
+    let cam = rw_player.camera_new(80.0, 300.0)
+    let pal = rw_content.palette_at_biome(0.4, .City)
+    draw_world(mut c, w, cam, pal, .City, 1.0)
+    assert cmd_count(c) > 20u64 && !cmd_full(c)
+    let before = cmd_count(c)
+    let cam_far = rw_player.camera_new(900000.0, 300.0)
+    cmd_clear(mut c)
+    draw_world(mut c, w, cam_far, pal, .City, 1.0)
+    assert cmd_count(c) < before
+}

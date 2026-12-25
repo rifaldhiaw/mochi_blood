@@ -1,0 +1,421 @@
+// owns: detailed biome prop art: city shop with awning/smoke/windows, city planter tree, broadleaf blossom/amber trees, meadow windmill, grove log cabin, shore palm and stilt hut, aurora snow pine and lodge
+// reads: prop kind/x/scale/seed/variant, palette, time
+// writes: CmdBuf passed `mut`
+// invariants: deterministic per prop seed; draws only inside the visible prop envelope; no allocations
+namespace rw_render
+
+priv fn prop_window(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32, frame: rw_core.Color, glass: rw_core.Color, warm: rw_core.Color, glow: f32, lit: bool) {
+    rw_render.round_rect(mut c, x - 2.0, y - 2.0, w + 4.0, h + 4.0, 1.6, rw_core.with_a(frame, 0.95))
+    if lit {
+        rw_render.glow(mut c, x + w * 0.5, y + h * 0.5, w * 1.7, rw_core.rgba(warm.r, warm.g, warm.b, 0.20 * glow))
+        rw_render.rect(mut c, x, y, w, h, rw_core.rgba(warm.r, warm.g, warm.b, 0.50 + 0.46 * glow))
+        rw_render.rect(mut c, x + w * 0.14, y + h * 0.14, w * 0.30, h * 0.32, rw_core.rgba(1.0, 0.97, 0.84, 0.42))
+    } else {
+        rw_render.rect(mut c, x, y, w, h, rw_core.with_a(glass, 0.95))
+        rw_render.rect(mut c, x + w * 0.14, y + h * 0.14, w * 0.30, h * 0.32, rw_core.rgba(0.72, 0.84, 1.0, 0.16))
+    }
+    rw_render.line(mut c, x + w * 0.5, y, x + w * 0.5, y + h, 1.2, rw_core.with_a(frame, 0.8))
+    rw_render.line(mut c, x, y + h * 0.52, x + w, y + h * 0.52, 1.2, rw_core.with_a(frame, 0.8))
+}
+
+priv fn prop_smoke(mut c: CmdBuf, cx: f32, cy: f32, s: f32, seed: u64, time: f32, light: rw_core.Color, amount: f32) {
+    for k in 0..3u64 {
+        let ph = (time * 0.30 + k.to_f32() * 0.33 + rw_core.hash01(seed + 31u64)) % 1.0
+        let sx = cx + std.f32.sin(time * 1.1 + k.to_f32() * 1.9) * 3.0 * s + ph * 7.0 * s
+        let sy = cy - ph * 30.0 * s
+        rw_render.circle(mut c, sx, sy, (2.0 + ph * 3.6) * s, rw_core.rgba(light.r, light.g, light.b, (1.0 - ph) * 0.22 * amount))
+    }
+}
+
+priv fn prop_broadleaf(mut c: CmdBuf, px: f32, sy: f32, s: f32, seed: u64, time: f32, trunk: rw_core.Color, leaf_a: rw_core.Color, leaf_b: rw_core.Color, leaf_c: rw_core.Color, blossom: rw_core.Color, has_blossom: bool) {
+    let hv = rw_core.hash01(seed + 3u64)
+    let th = (78.0 + hv * 22.0) * s
+    let tw = 7.6 * s
+    let sway = std.f32.sin(time * 1.05 + hv * 6.28) * 2.2 * s
+    let top = sy - th
+    let cx = px + sway
+    let cr = (30.0 + hv * 8.0) * s
+    let cy = top - 10.0 * s
+    rw_render.ellipse(mut c, px, sy - 1.0, 25.0 * s, 4.6 * s, rw_core.rgba(0.04, 0.03, 0.09, 0.24))
+    rw_render.round_rect(mut c, px - tw * 0.5, top, tw, th, tw * 0.5, trunk)
+    rw_render.rect(mut c, px - tw * 0.5 + 1.2, top + 6.0, tw * 0.28, th - 12.0, rw_core.rgba(rw_core.clamp01(trunk.r * 1.20), rw_core.clamp01(trunk.g * 1.20), rw_core.clamp01(trunk.b * 1.20), 0.45))
+    rw_render.line(mut c, px, top + th * 0.42, cx - cr * 0.36, top - cr * 0.05, 3.2 * s, rw_core.with_a(trunk, 0.95))
+    rw_render.line(mut c, px, top + th * 0.30, cx + cr * 0.34, top - cr * 0.12, 3.0 * s, rw_core.with_a(trunk, 0.95))
+    let spl = 0.46 + rw_core.hash01(seed + 23u64) * 0.30
+    let spr = 0.46 + rw_core.hash01(seed + 29u64) * 0.30
+    let rl = cr * (0.58 + rw_core.hash01(seed + 41u64) * 0.22)
+    let rr = cr * (0.58 + rw_core.hash01(seed + 43u64) * 0.22)
+    let vl = (rw_core.hash01(seed + 31u64) - 0.5) * 10.0 * s
+    let vr = (rw_core.hash01(seed + 37u64) - 0.5) * 10.0 * s
+    rw_render.circle(mut c, cx - cr * spl, cy + 5.0 * s + vl, rl, leaf_c)
+    rw_render.circle(mut c, cx + cr * spr, cy + 3.0 * s + vr, rr, leaf_a)
+    rw_render.circle(mut c, cx, cy - cr * 0.42, cr, leaf_b)
+    rw_render.circle(mut c, cx - cr * 0.26, cy - cr * 0.72, cr * 0.42, rw_core.rgba(rw_core.clamp01(leaf_b.r * 1.10), rw_core.clamp01(leaf_b.g * 1.10), rw_core.clamp01(leaf_b.b * 1.08), 0.42))
+    rw_render.circle(mut c, cx + cr * spr * 0.72, cy + cr * 0.30, cr * 0.34, rw_core.with_a(leaf_a, 0.55))
+    if has_blossom {
+        let bd = 2.7 * s
+        rw_render.circle(mut c, cx - cr * 0.42, cy - cr * 0.18, bd, rw_core.with_a(blossom, 0.94))
+        rw_render.circle(mut c, cx + cr * 0.30, cy - cr * 0.66, bd * 0.9, rw_core.with_a(blossom, 0.94))
+        rw_render.circle(mut c, cx + cr * 0.56, cy + cr * 0.16, bd * 0.85, rw_core.with_a(blossom, 0.90))
+        rw_render.circle(mut c, cx - cr * 0.12, cy + cr * 0.40, bd * 0.8, rw_core.with_a(blossom, 0.86))
+        rw_render.circle(mut c, cx - cr * 0.56, cy + cr * 0.42, bd * 0.72, rw_core.with_a(blossom, 0.86))
+        rw_render.circle(mut c, cx + cr * 0.14, cy - cr * 0.90, bd * 0.62, rw_core.rgba(1.0, 0.97, 0.90, 0.82))
+    }
+}
+
+priv fn prop_city_shop(mut c: CmdBuf, px: f32, sy: f32, s: f32, seed: u64, variant: u64, time: f32, pal: rw_content.Palette) {
+    let w = 78.0 * s
+    let h = 74.0 * s
+    let top = sy - h
+    let wall = nuance(rw_core.rgb(0.42, 0.36, 0.50), pal, 0.08)
+    let wall_hi = nuance(rw_core.rgb(0.58, 0.50, 0.66), pal, 0.10)
+    let wall_dark = nuance(rw_core.rgb(0.26, 0.22, 0.34), pal, 0.10)
+    let roof = if variant == 1u64 { nuance(rw_core.rgb(0.32, 0.42, 0.64), pal, 0.10) }
+        else if variant == 2u64 { nuance(rw_core.rgb(0.34, 0.54, 0.46), pal, 0.10) }
+        else { nuance(rw_core.rgb(0.74, 0.32, 0.36), pal, 0.10) }
+    let roof_dark = if variant == 1u64 { nuance(rw_core.rgb(0.18, 0.24, 0.44), pal, 0.12) }
+        else if variant == 2u64 { nuance(rw_core.rgb(0.18, 0.32, 0.30), pal, 0.12) }
+        else { nuance(rw_core.rgb(0.46, 0.18, 0.26), pal, 0.12) }
+    let wood = nuance(rw_core.rgb(0.36, 0.24, 0.22), pal, 0.08)
+    let trim = nuance(rw_core.rgb(0.92, 0.88, 0.96), pal, 0.10)
+    let glass = nuance(rw_core.rgb(0.18, 0.20, 0.34), pal, 0.06)
+    let warm = rw_core.rgb(1.0, 0.82, 0.46)
+    let glow = rw_core.clampf(1.25 - pal.ambient * 1.3, 0.15, 1.0)
+    let smoke = rw_core.rgb(0.86, 0.88, 0.96)
+    rw_render.ellipse(mut c, px, sy - 1.0, w * 0.62, 4.2 * s, rw_core.rgba(0.04, 0.03, 0.09, 0.26))
+    rw_render.round_rect(mut c, px - w * 0.5, top, w, h, 3.0 * s, wall)
+    rw_render.rect(mut c, px - w * 0.5, sy - 15.0 * s, w, 15.0 * s, rw_core.with_a(wall_dark, 0.92))
+    rw_render.rect(mut c, px - w * 0.5 + 2.5 * s, top + 5.0 * s, w * 0.16, h - 22.0 * s, rw_core.rgba(wall_hi.r, wall_hi.g, wall_hi.b, 0.28))
+    let door_x = if variant == 2u64 { px + w * 0.16 } else { px - w * 0.34 }
+    rw_render.round_rect(mut c, door_x, sy - 30.0 * s, 16.0 * s, 29.0 * s, 3.0 * s, wood)
+    rw_render.round_rect(mut c, door_x + 2.2 * s, sy - 28.0 * s, 11.6 * s, 21.0 * s, 2.0 * s, rw_core.rgba(rw_core.clamp01(wood.r * 1.20), rw_core.clamp01(wood.g * 1.20), rw_core.clamp01(wood.b * 1.20), 0.85))
+    rw_render.circle(mut c, door_x + 12.6 * s, sy - 16.0 * s, 1.3 * s, rw_core.with_a(warm, 0.85))
+    let win_y = top + 14.0 * s
+    let win_w = 15.0 * s
+    let win_h = 16.0 * s
+    let wx = px - w * 0.14
+    let lit_a = variant != 1u64
+    let lit_b = variant == 0u64 || variant == 2u64
+    prop_window(mut c, wx, win_y, win_w, win_h, trim, glass, warm, glow, lit_a)
+    if variant != 2u64 {
+        prop_window(mut c, wx + 22.0 * s, win_y, win_w, win_h, trim, glass, warm, glow, lit_b)
+    }
+    let eave_y = top + 2.0 * s
+    let peak_y = top - 30.0 * s
+    let half = w * 0.62
+    rw_render.rect(mut c, px - w * 0.5 - 4.0 * s, eave_y - 2.5 * s, w + 8.0 * s, 5.0 * s, rw_core.with_a(wall_dark, 0.78))
+    rw_render.tri(mut c, px, peak_y, px + half, eave_y, px - half, eave_y, roof)
+    rw_render.tri(mut c, px, peak_y, px + half, eave_y, px + half * 0.06, eave_y, rw_core.with_a(roof_dark, 0.55))
+    rw_render.line(mut c, px, peak_y + 4.0 * s, px - half * 0.45, eave_y - 4.0 * s, 1.3, rw_core.with_a(roof_dark, 0.45))
+    rw_render.line(mut c, px, peak_y + 4.0 * s, px + half * 0.45, eave_y - 4.0 * s, 1.3, rw_core.with_a(roof_dark, 0.45))
+    rw_render.line(mut c, px - half, eave_y, px + half, eave_y, 3.2, rw_core.with_a(trim, 0.42))
+    if variant != 1u64 {
+        let aw_y = sy - 37.0 * s
+        let aw_w = 25.0 * s
+        let step = aw_w / 4.0
+        for k in 0..4u64 {
+            let col = if k % 2u64 == 0u64 { roof } else { trim }
+            rw_render.rect(mut c, door_x - 4.5 * s + k.to_f32() * step, aw_y, step + 0.5, 6.0 * s, rw_core.with_a(col, 0.92))
+        }
+        rw_render.round_rect(mut c, door_x - 5.0 * s, aw_y + 5.2 * s, aw_w + 1.0 * s, 2.6 * s, 1.3 * s, rw_core.with_a(roof_dark, 0.85))
+    }
+    let ch_x = px + (if variant == 0u64 { w * 0.26 } else { w * 0.10 })
+    rw_render.round_rect(mut c, ch_x, eave_y - 10.0 * s, 9.0 * s, 18.0 * s, 1.5 * s, wall_dark)
+    rw_render.round_rect(mut c, ch_x - 1.6 * s, eave_y - 12.0 * s, 12.2 * s, 3.6 * s, 1.6 * s, roof_dark)
+    prop_smoke(mut c, ch_x + 4.5 * s, eave_y - 13.0 * s, s, seed, time, smoke, 0.85)
+}
+
+priv fn prop_city_tree(mut c: CmdBuf, px: f32, sy: f32, s: f32, seed: u64, time: f32, pal: rw_content.Palette) {
+    let planter = nuance(rw_core.rgb(0.34, 0.33, 0.44), pal, 0.08)
+    let planter_hi = nuance(rw_core.rgb(0.46, 0.45, 0.58), pal, 0.10)
+    let soil = nuance(rw_core.rgb(0.16, 0.12, 0.14), pal, 0.06)
+    let trunk = nuance(rw_core.rgb(0.26, 0.20, 0.22), pal, 0.08)
+    let leaf_a = nuance(rw_core.rgb(0.22, 0.46, 0.40), pal, 0.10)
+    let leaf_b = nuance(rw_core.rgb(0.32, 0.58, 0.47), pal, 0.10)
+    let leaf_c = nuance(rw_core.rgb(0.14, 0.32, 0.32), pal, 0.12)
+    let rain = nuance(rw_core.rgb(0.72, 0.84, 0.94), pal, 0.08)
+    let hv = rw_core.hash01(seed + 3u64)
+    let sway = std.f32.sin(time * 1.2 + hv * 6.28) * 1.6 * s
+    let th = (52.0 + hv * 14.0) * s
+    let top = sy - 16.0 * s - th
+    let cx = px + sway
+    let cr = (26.0 + hv * 6.0) * s
+    let cy = top - 12.0 * s
+    rw_render.ellipse(mut c, px, sy - 1.0, 21.0 * s, 4.0 * s, rw_core.rgba(0.04, 0.03, 0.09, 0.24))
+    rw_render.round_rect(mut c, px - 19.0 * s, sy - 16.0 * s, 38.0 * s, 16.0 * s, 3.0 * s, planter)
+    rw_render.rect(mut c, px - 18.0 * s, sy - 15.0 * s, 36.0 * s, 3.2 * s, rw_core.rgba(planter_hi.r, planter_hi.g, planter_hi.b, 0.45))
+    rw_render.ellipse(mut c, px, sy - 15.0 * s, 16.0 * s, 3.4 * s, rw_core.with_a(soil, 0.95))
+    rw_render.round_rect(mut c, px - 3.8 * s, top, 7.6 * s, th + 2.0 * s, 3.6 * s, trunk)
+    rw_render.line(mut c, px, top + th * 0.40, cx - cr * 0.34, top - cr * 0.10, 3.0 * s, rw_core.with_a(trunk, 0.95))
+    rw_render.line(mut c, px, top + th * 0.26, cx + cr * 0.34, top - cr * 0.16, 2.8 * s, rw_core.with_a(trunk, 0.95))
+    let spl = 0.44 + rw_core.hash01(seed + 23u64) * 0.28
+    let spr = 0.44 + rw_core.hash01(seed + 29u64) * 0.28
+    let vl = (rw_core.hash01(seed + 31u64) - 0.5) * 8.0 * s
+    let vr = (rw_core.hash01(seed + 37u64) - 0.5) * 8.0 * s
+    rw_render.circle(mut c, cx - cr * spl, cy + 4.0 * s + vl, cr * (0.62 + rw_core.hash01(seed + 41u64) * 0.18), leaf_c)
+    rw_render.circle(mut c, cx + cr * spr, cy + 2.0 * s + vr, cr * (0.62 + rw_core.hash01(seed + 43u64) * 0.18), leaf_a)
+    rw_render.circle(mut c, cx, cy - cr * 0.40, cr, leaf_b)
+    rw_render.circle(mut c, cx - cr * 0.24, cy - cr * 0.68, cr * 0.40, rw_core.rgba(rw_core.clamp01(leaf_b.r * 1.08), rw_core.clamp01(leaf_b.g * 1.08), rw_core.clamp01(leaf_b.b * 1.06), 0.40))
+    for k in 0..4u64 {
+        let dx = (rw_core.hash01(seed + 41u64 + k * 7u64) - 0.5) * cr * 1.4
+        let dy = (rw_core.hash01(seed + 53u64 + k * 5u64) - 0.6) * cr * 1.2
+        rw_render.circle(mut c, cx + dx, cy + dy, 1.5 * s, rw_core.rgba(rain.r, rain.g, rain.b, 0.34))
+    }
+}
+
+priv fn prop_meadow_mill(mut c: CmdBuf, px: f32, sy: f32, s: f32, seed: u64, time: f32, pal: rw_content.Palette) {
+    let stone = nuance(rw_core.rgb(0.86, 0.82, 0.74), pal, 0.08)
+    let stone_dark = nuance(rw_core.rgb(0.62, 0.56, 0.52), pal, 0.10)
+    let roof = nuance(rw_core.rgb(0.86, 0.42, 0.44), pal, 0.10)
+    let roof_dark = nuance(rw_core.rgb(0.56, 0.24, 0.32), pal, 0.12)
+    let wood = nuance(rw_core.rgb(0.40, 0.28, 0.24), pal, 0.08)
+    let sail = nuance(rw_core.rgb(0.96, 0.92, 0.86), pal, 0.06)
+    let warm = rw_core.rgb(1.0, 0.84, 0.50)
+    let glow = rw_core.clampf(1.25 - pal.ambient * 1.3, 0.15, 1.0)
+    let hub_y = sy - 96.0 * s
+    rw_render.ellipse(mut c, px, sy - 1.0, 32.0 * s, 5.0 * s, rw_core.rgba(0.04, 0.03, 0.09, 0.24))
+    rw_render.tri(mut c, px - 27.0 * s, sy, px, sy - 108.0 * s, px + 27.0 * s, sy, stone)
+    rw_render.tri(mut c, px, sy - 108.0 * s, px + 27.0 * s, sy, px + 8.0 * s, sy, rw_core.with_a(stone_dark, 0.55))
+    rw_render.rect(mut c, px - 22.0 * s, sy - 26.0 * s, 44.0 * s, 3.4 * s, rw_core.with_a(stone_dark, 0.40))
+    rw_render.rect(mut c, px - 15.0 * s, sy - 64.0 * s, 30.0 * s, 2.8 * s, rw_core.with_a(stone_dark, 0.35))
+    rw_render.round_rect(mut c, px - 7.0 * s, sy - 26.0 * s, 14.0 * s, 25.0 * s, 3.0 * s, wood)
+    rw_render.circle(mut c, px + 4.2 * s, sy - 13.0 * s, 1.2 * s, rw_core.with_a(warm, 0.8))
+    prop_window(mut c, px - 5.0 * s, sy - 62.0 * s, 10.0 * s, 12.0 * s, wood, stone_dark, warm, glow, glow > 0.3)
+    rw_render.tri(mut c, px - 16.0 * s, sy - 104.0 * s, px, sy - 130.0 * s, px + 16.0 * s, sy - 104.0 * s, roof)
+    rw_render.tri(mut c, px, sy - 130.0 * s, px + 16.0 * s, sy - 104.0 * s, px + 5.0 * s, sy - 104.0 * s, rw_core.with_a(roof_dark, 0.55))
+    let ang0 = time * 0.85 + rw_core.hash01(seed + 3u64) * 6.28
+    for k in 0..4u64 {
+        let ang = ang0 + k.to_f32() * std.f32.PI * 0.5
+        rw_render.push_xform(mut c, px, hub_y, ang, 1.0, 1.0)
+        rw_render.line(mut c, 0.0, 0.0, 0.0, -48.0 * s, 2.8 * s, rw_core.with_a(wood, 0.95))
+        rw_render.round_rect(mut c, -5.4 * s, -47.0 * s, 10.8 * s, 25.0 * s, 1.6 * s, rw_core.with_a(sail, 0.92))
+        rw_render.line(mut c, -4.4 * s, -41.0 * s, 4.4 * s, -41.0 * s, 1.0 * s, rw_core.with_a(wood, 0.50))
+        rw_render.line(mut c, -4.4 * s, -35.0 * s, 4.4 * s, -35.0 * s, 1.0 * s, rw_core.with_a(wood, 0.50))
+        rw_render.pop(mut c)
+    }
+    rw_render.circle(mut c, px, hub_y, 4.6 * s, wood)
+    rw_render.circle(mut c, px, hub_y, 2.0 * s, rw_core.with_a(sail, 0.85))
+}
+
+priv fn prop_grove_cabin(mut c: CmdBuf, px: f32, sy: f32, s: f32, seed: u64, time: f32, pal: rw_content.Palette) {
+    let w = 80.0 * s
+    let h = 52.0 * s
+    let top = sy - h
+    let log = nuance(rw_core.rgb(0.42, 0.26, 0.20), pal, 0.08)
+    let log_hi = nuance(rw_core.rgb(0.58, 0.38, 0.28), pal, 0.10)
+    let log_dark = nuance(rw_core.rgb(0.28, 0.16, 0.14), pal, 0.10)
+    let roof = nuance(rw_core.rgb(0.52, 0.30, 0.26), pal, 0.10)
+    let roof_dark = nuance(rw_core.rgb(0.32, 0.16, 0.18), pal, 0.12)
+    let glass = nuance(rw_core.rgb(0.18, 0.20, 0.34), pal, 0.06)
+    let warm = rw_core.rgb(1.0, 0.78, 0.42)
+    let smoke = rw_core.rgb(0.86, 0.86, 0.92)
+    let glow = rw_core.clampf(1.3 - pal.ambient * 1.35, 0.15, 1.0)
+    rw_render.ellipse(mut c, px, sy - 1.0, w * 0.62, 4.4 * s, rw_core.rgba(0.04, 0.03, 0.09, 0.26))
+    rw_render.round_rect(mut c, px - w * 0.5, top, w, h, 3.0 * s, log)
+    for k in 0..4u64 {
+        rw_render.rect(mut c, px - w * 0.5 + 2.0, top + 6.0 * s + k.to_f32() * 12.0 * s, w - 4.0, 2.4 * s, rw_core.rgba(log_hi.r, log_hi.g, log_hi.b, 0.34))
+    }
+    rw_render.rect(mut c, px - w * 0.5, top, w, 5.0 * s, rw_core.with_a(log_dark, 0.55))
+    rw_render.round_rect(mut c, px - 10.0 * s, sy - 30.0 * s, 18.0 * s, 29.0 * s, 3.0 * s, log_dark)
+    rw_render.circle(mut c, px + 4.6 * s, sy - 16.0 * s, 1.3 * s, rw_core.with_a(warm, 0.85))
+    prop_window(mut c, px + 12.0 * s, top + 16.0 * s, 15.0 * s, 15.0 * s, log_hi, glass, warm, glow, true)
+    let eave_y = top + 3.0 * s
+    let peak_y = top - 34.0 * s
+    let half = w * 0.64
+    rw_render.rect(mut c, px - w * 0.5 - 4.0 * s, eave_y - 2.5 * s, w + 8.0 * s, 5.0 * s, rw_core.with_a(log_dark, 0.75))
+    rw_render.tri(mut c, px - 2.0 * s, peak_y, px + half, eave_y, px - half, eave_y, roof)
+    rw_render.tri(mut c, px - 2.0 * s, peak_y, px + half, eave_y, px + half * 0.08, eave_y, rw_core.with_a(roof_dark, 0.52))
+    for k in 0..4u64 {
+        let y = eave_y - 5.0 * s - k.to_f32() * 6.4 * s
+        let half_w = half * (1.0 - (k.to_f32() + 0.5) / 5.0)
+        rw_render.line(mut c, px - 2.0 * s - half_w, y, px - 2.0 * s + half_w, y, 1.1, rw_core.with_a(roof_dark, 0.34))
+    }
+    let ch_x = px + w * 0.24
+    rw_render.round_rect(mut c, ch_x, eave_y - 12.0 * s, 9.0 * s, 18.0 * s, 1.5 * s, log_dark)
+    rw_render.round_rect(mut c, ch_x - 1.6 * s, eave_y - 14.0 * s, 12.2 * s, 3.6 * s, 1.6 * s, roof_dark)
+    prop_smoke(mut c, ch_x + 4.5 * s, eave_y - 15.0 * s, s, seed, time, smoke, 0.9)
+    for k in 0..3u64 {
+        rw_render.circle(mut c, px - w * 0.5 - 8.0 * s + k.to_f32() * 3.2 * s, sy - 4.0 * s, 3.4 * s, rw_core.with_a(log, 0.95))
+        rw_render.circle(mut c, px - w * 0.5 - 8.0 * s + k.to_f32() * 3.2 * s, sy - 4.0 * s, 1.5 * s, rw_core.with_a(log_hi, 0.55))
+    }
+}
+
+priv fn prop_shore_palm(mut c: CmdBuf, px: f32, sy: f32, s: f32, seed: u64, time: f32, pal: rw_content.Palette) {
+    let hv = rw_core.hash01(seed + 3u64)
+    let trunk = nuance(rw_core.rgb(0.56, 0.42, 0.30), pal, 0.08)
+    let trunk_dark = nuance(rw_core.rgb(0.36, 0.26, 0.22), pal, 0.10)
+    let leaf = nuance(rw_core.rgb(0.22, 0.56, 0.44), pal, 0.10)
+    let leaf_hi = nuance(rw_core.rgb(0.36, 0.72, 0.54), pal, 0.10)
+    let leaf_dark = nuance(rw_core.rgb(0.12, 0.34, 0.32), pal, 0.12)
+    let nut = nuance(rw_core.rgb(0.42, 0.28, 0.18), pal, 0.08)
+    let lean = (hv - 0.5) * 26.0 * s
+    let sway = std.f32.sin(time * 0.85 + hv * 6.28) * 5.0 * s
+    let tx = px + lean + sway
+    let ty = sy - 96.0 * s
+    rw_render.ellipse(mut c, px, sy - 1.0, 22.0 * s, 4.2 * s, rw_core.rgba(0.04, 0.03, 0.09, 0.24))
+    rw_render.quad(mut c, px, sy, px + lean * 0.30, sy - 48.0 * s, tx, ty, 8.6 * s, trunk)
+    rw_render.quad(mut c, px + lean * 0.08, sy, px + lean * 0.36, sy - 48.0 * s, tx + 2.0 * s, ty + 4.0 * s, 2.4 * s, rw_core.with_a(trunk_dark, 0.55))
+    for k in 0..3u64 {
+        let t = (k.to_f32() + 1.0) / 4.0
+        let bx = px + (tx - px) * t * t
+        let by = sy - 96.0 * s * t
+        rw_render.line(mut c, bx - 4.0 * s, by, bx + 4.0 * s, by - 1.2 * s, 1.4 * s, rw_core.with_a(trunk_dark, 0.55))
+    }
+    for k in 0..6u64 {
+        let t = k.to_f32() / 5.0
+        let ang = -rw_core.PI * (0.95 - t * 0.90)
+        let len = (36.0 + (k % 2u64).to_f32() * 9.0) * s
+        let ex = tx + std.f32.cos(ang) * len
+        let ey = ty + std.f32.sin(ang) * len * 0.55 + 17.0 * s
+        let cx = tx + std.f32.cos(ang) * len * 0.55
+        let cy = ty + std.f32.sin(ang) * len * 0.90 - 8.0 * s
+        let fc = if k % 2u64 == 0u64 { leaf } else { leaf_hi }
+        rw_render.quad(mut c, tx, ty, cx, cy, ex, ey, 5.2 * s, rw_core.with_a(fc, 0.96))
+        rw_render.quad(mut c, tx, ty, cx, cy + 2.0, ex, ey, 2.0 * s, rw_core.with_a(leaf_dark, 0.52))
+    }
+    rw_render.circle(mut c, tx - 4.0 * s, ty + 5.0 * s, 3.6 * s, rw_core.with_a(nut, 0.96))
+    rw_render.circle(mut c, tx + 3.4 * s, ty + 6.0 * s, 3.4 * s, rw_core.with_a(nut, 0.96))
+    rw_render.circle(mut c, tx, ty + 1.0 * s, 4.2 * s, rw_core.with_a(trunk, 0.95))
+}
+
+priv fn prop_shore_hut(mut c: CmdBuf, px: f32, sy: f32, s: f32, pal: rw_content.Palette) {
+    let w = 86.0 * s
+    let h = 44.0 * s
+    let floor_y = sy - 16.0 * s
+    let top = floor_y - h
+    let plank = nuance(rw_core.rgb(0.74, 0.62, 0.46), pal, 0.08)
+    let plank_hi = nuance(rw_core.rgb(0.88, 0.78, 0.58), pal, 0.10)
+    let plank_dark = nuance(rw_core.rgb(0.46, 0.36, 0.30), pal, 0.10)
+    let thatch = nuance(rw_core.rgb(0.82, 0.66, 0.36), pal, 0.08)
+    let thatch_dark = nuance(rw_core.rgb(0.54, 0.40, 0.22), pal, 0.10)
+    let thatch_hi = nuance(rw_core.rgb(0.96, 0.82, 0.50), pal, 0.08)
+    let rope = nuance(rw_core.rgb(0.50, 0.36, 0.24), pal, 0.08)
+    let glass = nuance(rw_core.rgb(0.18, 0.24, 0.36), pal, 0.06)
+    let warm = rw_core.rgb(1.0, 0.82, 0.50)
+    let glow = rw_core.clampf(1.25 - pal.ambient * 1.3, 0.15, 1.0)
+    rw_render.ellipse(mut c, px, sy - 1.0, w * 0.62, 4.4 * s, rw_core.rgba(0.04, 0.03, 0.09, 0.24))
+    for k in 0..4u64 {
+        let sx = px + (k.to_f32() - 1.5) * w * 0.26
+        rw_render.round_rect(mut c, sx - 2.0 * s, floor_y, 4.0 * s, 17.0 * s, 1.6 * s, rw_core.with_a(plank_dark, 0.95))
+    }
+    rw_render.round_rect(mut c, px - w * 0.5, top, w, h, 2.4 * s, plank)
+    for k in 0..4u64 {
+        rw_render.rect(mut c, px - w * 0.5 + 2.0, top + 5.0 * s + k.to_f32() * 10.0 * s, w - 4.0, 1.8 * s, rw_core.with_a(plank_dark, 0.36))
+    }
+    rw_render.rect(mut c, px - w * 0.5, top + h - 5.0 * s, w, 5.0 * s, rw_core.with_a(plank_dark, 0.42))
+    rw_render.round_rect(mut c, px - w * 0.5 + 7.0 * s, top + 9.0 * s, w - 14.0 * s, 2.2 * s, 1.1 * s, rw_core.with_a(plank_hi, 0.42))
+    rw_render.round_rect(mut c, px - 24.0 * s, floor_y - 28.0 * s, 17.0 * s, 27.0 * s, 2.6 * s, plank_dark)
+    rw_render.circle(mut c, px - 10.4 * s, floor_y - 14.0 * s, 1.2 * s, rw_core.with_a(warm, 0.85))
+    prop_window(mut c, px + 8.0 * s, top + 12.0 * s, 15.0 * s, 15.0 * s, plank_dark, glass, warm, glow, glow > 0.3)
+    let eave_y = top + 4.0 * s
+    let peak_y = top - 34.0 * s
+    let half = w * 0.66
+    rw_render.rect(mut c, px - w * 0.5 - 4.0 * s, eave_y - 2.0 * s, w + 8.0 * s, 4.4 * s, rw_core.with_a(plank_dark, 0.72))
+    rw_render.tri(mut c, px, peak_y, px + half, eave_y, px - half, eave_y, thatch)
+    rw_render.tri(mut c, px, peak_y, px + half, eave_y, px + half * 0.08, eave_y, rw_core.with_a(thatch_dark, 0.50))
+    rw_render.tri(mut c, px - 6.0 * s, peak_y + 6.0 * s, px - half * 0.52, eave_y - 6.0 * s, px - half * 0.12, eave_y - 6.0 * s, rw_core.rgba(thatch_hi.r, thatch_hi.g, thatch_hi.b, 0.32))
+    for k in 0..5u64 {
+        let t = (k.to_f32() + 0.5) / 5.0
+        let fx = px - half * 0.92 + t * half * 1.84
+        let len = 6.0 * s + std.f32.sin(k.to_f32() * 1.7) * 2.2 * s
+        rw_render.line(mut c, fx, eave_y - 1.0, fx + (t - 0.5) * 5.0 * s, eave_y + len, 1.6 * s, rw_core.rgba(thatch_hi.r, thatch_hi.g, thatch_hi.b, 0.72))
+    }
+    rw_render.line(mut c, px - half * 0.56, eave_y - 5.0 * s, px + half * 0.56, eave_y - 5.0 * s, 2.0 * s, rw_core.rgba(rope.r, rope.g, rope.b, 0.72))
+}
+
+priv fn prop_aurora_pine(mut c: CmdBuf, px: f32, sy: f32, s: f32, seed: u64, time: f32, pal: rw_content.Palette) {
+    let hv = rw_core.hash01(seed + 3u64)
+    let h = (128.0 + hv * 34.0) * s
+    let w = (25.0 + hv * 8.0) * s
+    let sway = std.f32.sin(time * 0.8 + hv * 6.28) * 1.8 * s
+    let pine = nuance(rw_core.rgb(0.20, 0.38, 0.42), pal, 0.10)
+    let pine_dark = nuance(rw_core.rgb(0.12, 0.24, 0.32), pal, 0.12)
+    let snow = nuance(rw_core.rgb(0.88, 0.94, 1.0), pal, 0.05)
+    let trunk = nuance(rw_core.rgb(0.28, 0.22, 0.24), pal, 0.10)
+    let top = sy - h
+    rw_render.ellipse(mut c, px, sy - 1.0, 27.0 * s, 5.4 * s, rw_core.rgba(0.80, 0.88, 1.0, 0.30))
+    rw_render.ellipse(mut c, px, sy - 2.0, 19.0 * s, 3.6 * s, rw_core.rgba(snow.r, snow.g, snow.b, 0.85))
+    rw_render.round_rect(mut c, px - 3.4 * s, top + h * 0.66, 6.8 * s, h * 0.34, 3.0 * s, trunk)
+    for tier in 0..3u64 {
+        let tf = tier.to_f32()
+        let ty = top + h * 0.205 * tf
+        let th = h * 0.43
+        let tw = w * (0.52 + 0.26 * tf)
+        let cx = px + sway * (0.35 + 0.32 * tf)
+        rw_render.tri(mut c, cx, ty, cx + tw, ty + th, cx - tw, ty + th, pine)
+        rw_render.tri(mut c, cx, ty, cx + tw, ty + th, cx + tw * 0.12, ty + th, rw_core.with_a(pine_dark, 0.46))
+        rw_render.tri(mut c, cx, ty, cx + tw * 0.44, ty + th * 0.34, cx - tw * 0.44, ty + th * 0.34, rw_core.rgba(snow.r, snow.g, snow.b, 0.88))
+    }
+}
+
+priv fn prop_aurora_lodge(mut c: CmdBuf, px: f32, sy: f32, s: f32, seed: u64, time: f32, pal: rw_content.Palette) {
+    let w = 86.0 * s
+    let h = 52.0 * s
+    let top = sy - h
+    let log = nuance(rw_core.rgb(0.36, 0.32, 0.42), pal, 0.08)
+    let log_hi = nuance(rw_core.rgb(0.52, 0.46, 0.58), pal, 0.10)
+    let log_dark = nuance(rw_core.rgb(0.22, 0.20, 0.30), pal, 0.10)
+    let stone = nuance(rw_core.rgb(0.44, 0.48, 0.60), pal, 0.08)
+    let roof = nuance(rw_core.rgb(0.26, 0.34, 0.50), pal, 0.10)
+    let snow = nuance(rw_core.rgb(0.90, 0.95, 1.0), pal, 0.04)
+    let glass = nuance(rw_core.rgb(0.16, 0.20, 0.36), pal, 0.06)
+    let warm = rw_core.rgb(1.0, 0.82, 0.48)
+    let smoke = rw_core.rgb(0.90, 0.92, 0.98)
+    let glow = rw_core.clampf(1.35 - pal.ambient * 1.35, 0.20, 1.0)
+    rw_render.ellipse(mut c, px, sy - 1.0, w * 0.64, 5.2 * s, rw_core.rgba(0.80, 0.88, 1.0, 0.34))
+    rw_render.round_rect(mut c, px - w * 0.5, top, w, h, 3.0 * s, log)
+    rw_render.round_rect(mut c, px - w * 0.5 + 2.0, sy - 18.0 * s, w - 4.0, 18.0 * s, 2.0 * s, rw_core.with_a(stone, 0.92))
+    for k in 0..4u64 {
+        rw_render.rect(mut c, px - w * 0.5 + 2.0, top + 5.0 * s + k.to_f32() * 10.6 * s, w - 4.0, 2.2 * s, rw_core.rgba(log_hi.r, log_hi.g, log_hi.b, 0.32))
+    }
+    rw_render.round_rect(mut c, px - 11.0 * s, sy - 31.0 * s, 19.0 * s, 30.0 * s, 3.0 * s, log_dark)
+    rw_render.circle(mut c, px + 4.6 * s, sy - 16.0 * s, 1.3 * s, rw_core.with_a(warm, 0.85))
+    prop_window(mut c, px + 12.0 * s, top + 16.0 * s, 15.0 * s, 15.0 * s, log_hi, glass, warm, glow, true)
+    let eave_y = top + 3.0 * s
+    let peak_y = top - 44.0 * s
+    let half = w * 0.66
+    rw_render.rect(mut c, px - w * 0.5 - 4.0 * s, eave_y - 2.5 * s, w + 8.0 * s, 5.0 * s, rw_core.with_a(log_dark, 0.75))
+    rw_render.tri(mut c, px, peak_y, px + half, eave_y, px - half, eave_y, roof)
+    rw_render.tri(mut c, px, peak_y, px + half, eave_y, px + half * 0.08, eave_y, rw_core.with_a(log_dark, 0.42))
+    rw_render.tri(mut c, px, peak_y - 2.0 * s, px + half * 0.94, eave_y - 4.0 * s, px - half * 0.94, eave_y - 4.0 * s, rw_core.rgba(snow.r, snow.g, snow.b, 0.96))
+    rw_render.tri(mut c, px, peak_y - 2.0 * s, px + half * 0.34, eave_y - 4.0 * s, px - half * 0.34, eave_y - 4.0 * s, rw_core.rgba(1.0, 1.0, 1.0, 0.55))
+    rw_render.round_rect(mut c, px - half * 0.96, eave_y - 7.0 * s, half * 1.92, 5.6 * s, 2.6 * s, rw_core.rgba(snow.r, snow.g, snow.b, 0.98))
+    for k in 0..5u64 {
+        let ix = px - half * 0.78 + k.to_f32() * half * 0.39
+        let il = 5.0 * s + std.f32.sin(k.to_f32() * 2.1 + rw_core.hash01(seed + 7u64) * 4.0) * 2.6 * s
+        rw_render.line(mut c, ix, eave_y - 2.0 * s, ix, eave_y + il, 1.6 * s, rw_core.rgba(0.86, 0.94, 1.0, 0.72))
+    }
+    let ch_x = px + w * 0.24
+    rw_render.round_rect(mut c, ch_x, eave_y - 18.0 * s, 9.0 * s, 22.0 * s, 1.5 * s, log_dark)
+    rw_render.round_rect(mut c, ch_x - 1.6 * s, eave_y - 20.0 * s, 12.2 * s, 3.6 * s, 1.6 * s, rw_core.rgba(snow.r, snow.g, snow.b, 0.95))
+    prop_smoke(mut c, ch_x + 4.5 * s, eave_y - 21.0 * s, s, seed, time, smoke, 0.9)
+}
+
+pub fn draw_prop(mut c: CmdBuf, kind: rw_world.PropKind, px: f32, sy: f32, scale: f32, seed: u64, variant: u64, pal: rw_content.Palette, time: f32) {
+    match kind {
+        .CityShop => prop_city_shop(mut c, px, sy, scale, seed, variant, time, pal),
+        .PlanterTree => prop_city_tree(mut c, px, sy, scale, seed, time, pal),
+        .BlossomTree => {
+            let trunk = nuance(rw_core.rgb(0.42, 0.30, 0.26), pal, 0.08)
+            let leaf_a = nuance(rw_core.rgb(1.0, 0.72, 0.82), pal, 0.08)
+            let leaf_b = nuance(rw_core.rgb(1.0, 0.82, 0.90), pal, 0.08)
+            let leaf_c = nuance(rw_core.rgb(0.84, 0.72, 0.96), pal, 0.08)
+            let blossom = nuance(rw_core.rgb(1.0, 0.95, 0.88), pal, 0.06)
+            prop_broadleaf(mut c, px, sy, scale, seed, time, trunk, leaf_a, leaf_b, leaf_c, blossom, true)
+        }
+        .MeadowMill => prop_meadow_mill(mut c, px, sy, scale, seed, time, pal),
+        .AmberTree => {
+            let trunk = nuance(rw_core.rgb(0.36, 0.22, 0.18), pal, 0.08)
+            let leaf_a = nuance(rw_core.rgb(1.0, 0.50, 0.24), pal, 0.08)
+            let leaf_b = nuance(rw_core.rgb(1.0, 0.72, 0.34), pal, 0.08)
+            let leaf_c = nuance(rw_core.rgb(0.82, 0.34, 0.22), pal, 0.08)
+            let blossom = nuance(rw_core.rgb(1.0, 0.86, 0.50), pal, 0.06)
+            prop_broadleaf(mut c, px, sy, scale, seed, time, trunk, leaf_a, leaf_b, leaf_c, blossom, false)
+        }
+        .GroveCabin => prop_grove_cabin(mut c, px, sy, scale, seed, time, pal),
+        .ShorePalm => prop_shore_palm(mut c, px, sy, scale, seed, time, pal),
+        .BeachHut => prop_shore_hut(mut c, px, sy, scale, pal),
+        .SnowPine => prop_aurora_pine(mut c, px, sy, scale, seed, time, pal),
+        .SnowLodge => prop_aurora_lodge(mut c, px, sy, scale, seed, time, pal),
+    }
+}

@@ -1,0 +1,61 @@
+// owns: checks for the pet frame pipeline: lead veto, sleep-only-at-nest, valid states under random steering
+// reads: rw_pet (update, needs, state), rw_world, rw_content, rw_player
+// writes: nothing
+// invariants: needs stay in range for any input; pet state is always a valid enum variant; no NaN position
+namespace rw_pet
+
+test "update keeps needs in range through a long idle and a cuddle" {
+    let world = rw_world.world_new(42u64)
+    let _ = rw_world.world_update(mut world, 80.0)
+    let items = rw_content.items_new(80.0, 400.0)
+    let p = rw_player.player_new(80.0, 428.0)
+    p.on_ground = true
+    let pet = pet_new()
+    let sense = sense_new(false, 0.0)
+    for i in 0..600u64 {
+        if i % 120u64 == 0u64 { signal(mut pet, .Cuddle) }
+        let out = update_pet(mut pet, mut p, false, 1.0 / 60.0, world, items, sense)
+        assert need_value(pet, .Hunger) >= 0.0 && need_value(pet, .Hunger) <= 1.0
+        assert need_value(pet, .Energy) >= 0.0 && need_value(pet, .Energy) <= 1.0
+        assert need_value(pet, .Stress) >= 0.0 && need_value(pet, .Stress) <= 1.0
+        assert need_value(pet, .Boredom) <= BOREDOM_MAX
+        assert out.cues.n <= 6u64
+    }
+    assert !p.x.is_nan() && !p.y.is_nan()
+}
+
+test "watch nap seeks the nest and sleeps only there" {
+    let world = rw_world.world_new(42u64)
+    let _ = rw_world.world_update(mut world, 80.0)
+    let items = rw_content.items_empty()
+    let p = rw_player.player_new(80.0, 428.0)
+    p.on_ground = true
+    let pet = pet_new()
+    let nest = rw_content.Spot { valid: true, kind: .Den, x: 80.0, y: 450.0, plat_x: -700.0, plat_y: 450.0, plat_w: 1600.0, id: 3u64 }
+    let s0 = sense_new(false, 0.0)
+    let s1 = sense_with_intent(sense_with_spots(s0, nest, rw_content.spot_none(), rw_content.spot_none()), .Nap)
+    let mut_slept = false
+    for _ in 0..240u64 {
+        let _ = update_pet(mut pet, mut p, false, 1.0 / 60.0, world, items, s1)
+        if pet.state == .Sleep { mut_slept = true }
+    }
+    assert mut_slept && pet.state == .Sleep
+}
+
+test "random steering keeps the pet pipeline well-formed" (seed: u64, mut t: std.Tape) {
+    let world = rw_world.world_new(seed + 11u64)
+    let _ = rw_world.world_update(mut world, 80.0)
+    let items = rw_content.items_new(80.0, 400.0)
+    let p = rw_player.player_new(80.0, 428.0)
+    let pet = pet_new()
+    let sense = sense_new(false, 0.0)
+    for _ in 0..120u64 {
+        let steer = t.draw<bool>()
+        let jump = t.draw<bool>()
+        let _ = rw_player.update(mut p, 1.0 / 60.0, if steer { 1.0 } else { 0.0 }, jump, jump, world, rw_player.ai_none())
+        if t.draw<u64>() % 16u64 == 0u64 { signal(mut pet, .Offer) }
+        let _ = update_pet(mut pet, mut p, steer, 1.0 / 60.0, world, items, sense)
+        assert need_value(pet, .Hunger) >= 0.0 && need_value(pet, .Hunger) <= 1.0
+        assert !p.x.is_nan() && !p.y.is_nan()
+    }
+}

@@ -1,0 +1,159 @@
+// owns: whole-flow tests through step_fixed/frame_step: home start, wish keeping/memory, nest sleep/morning, fall respawn, determinism, random-input fuzz
+// reads: rw_app (state, step, cutscene), all subsystems
+// writes: nothing
+// invariants: simulated state always stays finite and in range for any input tape
+namespace rw_app
+
+priv fn key(mut g: Game, code: u32, down: bool) {
+    let _ = rw_host.input_push(mut g.input, if down { .KeyDown } else { .KeyUp }, code, 0u32, 0.0, 0.0)
+}
+
+priv fn step_n(mut g: Game, frames: u64) {
+    for _ in 0..frames { step_fixed(mut g, FIXED_DT) }
+}
+
+test "new game starts at home with a warm nest and opens day one wish" {
+    let g = new_game()
+    assert g.spots.has_nest && rw_world.at_nest(g.spots, 80.0, 450.0)
+    assert rw_save.total_count(g.progress.collect) == 1u64
+    assert !rw_save.has_new(g.progress.collect)
+    assert !rw_content.wish_active(g.wish)
+    step_fixed(mut g, FIXED_DT)
+    assert rw_content.wish_active(g.wish)
+    assert rw_content.wish_kind(g.wish) == rw_content.WishKind.Friend
+    assert rw_content.wish_day_count(g.wish) == 1u64
+    assert !rw_content.is_night(rw_content.Period.Day)
+}
+
+test "keeping a friend wish starts the memory moment and the pet reacts" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    assert rw_content.wish_kind(g.wish) == rw_content.WishKind.Friend
+    let p = g.player
+    let _ = rw_content.spawn_at(mut g.creatures, .City, p.x + 60.0, 450.0, p.x - 200.0, 900.0)
+    let mut_kept = false
+    for _ in 0..240u64 {
+        step_fixed(mut g, FIXED_DT)
+        if rw_content.wish_kept_count(g.wish) > 0u32 { mut_kept = true; break }
+    }
+    assert mut_kept
+    assert memory_active(g.flow)
+    assert g.flow.toast is .Some(t) && t == rw_content.Toast.WishKept
+    assert rw_save.total_count(g.progress.collect) >= 2u64
+    for _ in 0..50u64 { step_fixed(mut g, FIXED_DT) }
+    assert g.flow.memory.phase == MemPhase.Hold
+    assert memory_k(g.flow) == 1.0
+    let _ = key(mut g, 32u32, true)
+    step_fixed(mut g, FIXED_DT)
+    assert g.flow.memory.phase == MemPhase.Out
+    for _ in 0..60u64 { step_fixed(mut g, FIXED_DT) }
+    assert !memory_active(g.flow)
+}
+
+test "placing a gift that matches the wish keeps it and notes the item" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    g.wish.active = true
+    g.wish.kind = .Gift
+    g.wish.target_item = .Fire
+    g.wish.day_open = true
+    let ok = rw_content.place_item(mut g.items, .Fire, 300.0, 430.0, 450.0)
+    assert ok
+    step_fixed(mut g, FIXED_DT)
+    assert rw_content.wish_kept_count(g.wish) == 1u32
+    assert rw_save.count_of(g.progress.collect, .Toys) == 1u64
+    assert memory_active(g.flow)
+}
+
+test "sleeping at the nest at night rolls to morning after a few seconds" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    g.clock.progress = 0.92
+    let cues = rw_content.cues_empty()
+    let _ = rw_pet.tuck_in(mut g.pet, mut cues)
+    for _ in 0..30u64 { step_fixed(mut g, FIXED_DT) }
+    assert g.pet.state == rw_pet.PetState.Sleep
+    assert g.flow.tomorrow_timer > 0.0
+    for _ in 0..220u64 { step_fixed(mut g, FIXED_DT) }
+    assert rw_core.absf(g.clock.progress - MORNING_PROGRESS) < 0.01
+    assert g.flow.toast is .Some(t) && t == rw_content.Toast.Morning
+}
+
+test "falling below the world respawns Mochi on a platform" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    g.player.y = 2000.0
+    step_fixed(mut g, FIXED_DT)
+    assert g.flow.respawn_timer > 0.0
+    for _ in 0..120u64 { step_fixed(mut g, FIXED_DT) }
+    assert g.flow.respawn_timer == 0.0
+    assert g.player.y < 600.0
+}
+
+test "same seed and inputs produce the same state hash" {
+    let a = new_game()
+    let b = new_game()
+    for i in 0..180u64 {
+        if i == 10u64 {
+            let _ = rw_host.input_push(mut a.input, .KeyDown, 68u32, 0u32, 0.0, 0.0)
+            let _ = rw_host.input_push(mut b.input, .KeyDown, 68u32, 0u32, 0.0, 0.0)
+        }
+        if i == 90u64 {
+            let _ = rw_host.input_push(mut a.input, .KeyDown, 32u32, 0u32, 0.0, 0.0)
+            let _ = rw_host.input_push(mut b.input, .KeyDown, 32u32, 0u32, 0.0, 0.0)
+        }
+        if i == 96u64 {
+            let _ = rw_host.input_push(mut a.input, .KeyUp, 32u32, 0u32, 0.0, 0.0)
+            let _ = rw_host.input_push(mut b.input, .KeyUp, 32u32, 0u32, 0.0, 0.0)
+        }
+        step_fixed(mut a, FIXED_DT)
+        step_fixed(mut b, FIXED_DT)
+    }
+    assert state_digest(a) == state_digest(b)
+    let c = new_game()
+    step_n(mut c, 180u64)
+    assert state_digest(c) != state_digest(a)
+}
+
+test "random key and pointer tapes keep the simulation finite and in range" (seed: u64, mut t: std.Tape) {
+    let g = new_game()
+    let codes: [u32; 14] = [65u32, 68u32, 32u32, 87u32, 86u32, 67u32, 88u32, 77u32, 27u32, 192u32, 75u32, 84u32, 9u32, 13u32]
+    for i in 0..300u64 {
+        let roll = t.draw<u32>() % 20u32
+        if roll < 5u32 {
+            let code = codes[(t.draw<u32>() % 14u32).to_u64()]
+            let down = (t.draw<u32>() % 2u32) == 0u32
+            let _ = rw_host.input_push(mut g.input, if down { .KeyDown } else { .KeyUp }, code, 0u32, 0.0, 0.0)
+        } else if roll < 7u32 {
+            let x = (t.draw<u32>() % 900u32).to_f32() + 30.0
+            let y = (t.draw<u32>() % 540u32).to_f32() + 30.0
+            let _ = rw_host.input_push(mut g.input, .PointerDown, 1u32, 0u32, x, y)
+            let _ = rw_host.input_push(mut g.input, .PointerUp, 1u32, 0u32, x, y)
+        } else if roll == 7u32 && i % 40u64 == 0u64 {
+            g.clock.progress = if (t.draw<u32>() % 2u32) == 0u32 { 0.92 } else { 0.76 }
+        }
+        step_fixed(mut g, FIXED_DT)
+        assert !g.player.x.is_nan() && !g.player.y.is_nan()
+        assert g.pet.hunger >= 0.0 && g.pet.hunger <= 1.0
+        assert g.pet.energy >= 0.0 && g.pet.energy <= 1.0
+        assert g.pet.stress >= 0.0 && g.pet.stress <= 1.0
+        assert g.pet.boredom <= rw_pet.BOREDOM_MAX
+        assert g.clock.progress >= 0.0 && g.clock.progress < 1.0
+        assert g.player.y < 5000.0
+    }
+}
+
+test "profile save and load round-trips through the wasm-style byte buffer" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    let _ = key(mut g, 68u32, true)
+    step_n(mut g, 120u64)
+    let p = make_profile(g)
+    let text = rw_save.profile_encode(p)
+    let buf: Vec<u8> = Vec.with_capacity(2048u64)
+    for i in 0..text.len() { buf.push(text.byte(i)) }
+    let h = new_game()
+    assert load_profile_bytes(mut h, buf.view_of())
+    assert rw_save.total_count(h.progress.collect) == rw_save.total_count(g.progress.collect)
+    assert rw_content.wish_kept_count(h.wish) == rw_content.wish_kept_count(g.wish)
+}

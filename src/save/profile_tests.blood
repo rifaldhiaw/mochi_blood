@@ -1,0 +1,70 @@
+// owns: pure checks for profile round-trip, apply, corrupt decode and legacy migration
+// reads: rw_save (profile, migrate, collect), rw_content, rw_world, rw_audio
+// writes: nothing
+// invariants: encode -> decode -> apply reproduces the persisted fields exactly
+namespace rw_save
+
+test "profile round-trips progress, nest, wish and audio settings" {
+    let progress = progress_new()
+    tip_mark(mut progress, .Move)
+    tip_mark(mut progress, .Travel)
+    progress.home_tier = 2u32
+    let _ = note_place(mut progress.collect, .Den)
+    let _ = note_place(mut progress.collect, .Warm)
+    let _ = note_creature(mut progress.collect, .Bunny)
+    let _ = note_snack(mut progress.collect, .City)
+    let _ = note_item(mut progress.collect, .Lantern)
+    let book = rw_world.book_new()
+    let den = rw_content.spot_for_rect(-700.0, 450.0, 1600.0, .City, true)
+    let _ = rw_world.make_nest(mut book, den, .City)
+    let wish = rw_content.wish_restore(3u32, 9u64)
+    let audio = rw_audio.audio_new()
+    rw_audio.set_volume(mut audio, .Sfx, 0.4)
+    rw_audio.toggle_channel(mut audio, .Ambience)
+    let p = profile_from(42u64, progress, book, wish, audio)
+    let text = profile_encode(p)
+    let bytes = std.bytes.of_str(text)
+    let opt = profile_decode(bytes.view_of())
+    assert opt is .Some(_)
+    let .Some(back) = opt else { return }
+    let p2 = progress_new()
+    let book2 = rw_world.book_new()
+    let wish2 = rw_content.wish_new()
+    let audio2 = rw_audio.audio_new()
+    profile_apply(back, mut p2, mut book2, mut wish2, mut audio2)
+    assert p2.home_tier == 2u32
+    assert tip_seen(p2, .Move) && tip_seen(p2, .Travel) && !tip_seen(p2, .Wish)
+    assert count_of(p2.collect, .Places) == 2u64 && count_of(p2.collect, .Creatures) == 1u64
+    assert count_of(p2.collect, .Snacks) == 1u64 && count_of(p2.collect, .Toys) == 1u64
+    assert book2.has_nest && book2.nest.x == 80.0 && book2.nest.y == 450.0
+    assert rw_content.wish_kept_count(wish2) == 3u32 && rw_content.wish_day_count(wish2) == 9u64
+    assert !audio2.ambience_on && rw_core.absf(audio2.sfx_vol - 0.4) < 0.01
+    assert profile_encode(profile_from(42u64, p2, book2, wish2, audio2)).len() > 0u64
+}
+
+test "legacy 62-word profile migrates into the current schema" {
+    let words = Vec.with_capacity<f32>(62u64)
+    for i in 0..62u64 {
+        if i == 0u64 { words.push(4.0) }
+        else if i == 52u64 { words.push(-700.0) }
+        else if i == 53u64 { words.push(450.0) }
+        else if i == 54u64 { words.push(1600.0) }
+        else if i == 55u64 { words.push(0.0) }
+        else if i == 57u64 { words.push(4.0) }
+        else if i == 58u64 { words.push(12.0) }
+        else if i == 59u64 { words.push(257.0) }
+        else if i == 60u64 { words.push(515.0) }
+        else if i == 61u64 { words.push(63.0) }
+        else { words.push(0.0) }
+    }
+    let p = from_legacy_words(words)
+    assert p.version == 1u32
+    assert p.has_nest && p.nest_plat_x == -700.0 && p.nest_plat_w == 1600.0
+    assert p.kept == 4u32 && p.wish_day == 12u64
+    assert p.creatures == 1u32 && p.snacks == 1u32 && p.places == 3u32 && p.toys == 2u32
+    assert p.tips.len() == 6u64
+    let short: Vec<f32> = [1.0, 2.0]
+    let q = from_legacy_words(short)
+    assert q.version == 1u32 && !q.has_nest
+    assert profile_decode(std.bytes.of_str("{\"version\":99}").view_of()) is .None
+}

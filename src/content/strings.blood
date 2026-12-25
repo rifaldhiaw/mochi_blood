@@ -1,0 +1,246 @@
+// owns: every piece of player-facing copy keyed by typed content enums (biome, item, creature, spot, wish, goal, tip, toast)
+// reads: rw_content enums (biomes, items, creatures, spots, wishes)
+// writes: nothing
+// invariants: every enum value has a non-empty static string; no string is built at runtime in hot draw paths
+namespace rw_content
+
+pub fn biome_name(b: Biome) -> str {
+    match b {
+        .City => "Rainy City"
+        .Meadow => "Blossom Meadow"
+        .Grove => "Autumn Grove"
+        .Shore => "Moonlit Shore"
+        .Aurora => "Aurora Peaks"
+    }
+}
+
+pub fn biome_short(b: Biome) -> str {
+    match b {
+        .City => "City"
+        .Meadow => "Meadow"
+        .Grove => "Grove"
+        .Shore => "Shore"
+        .Aurora => "Aurora"
+    }
+}
+
+pub fn biome_tagline(b: Biome) -> str {
+    match b {
+        .City => "Warm windows in gentle rain"
+        .Meadow => "Petals, butterflies and sunbeams"
+        .Grove => "Amber lanterns and falling leaves"
+        .Shore => "A quiet tide under soft stars"
+        .Aurora => "Snow beneath dancing lights"
+    }
+}
+
+pub fn item_name(k: ItemKind) -> str {
+    match k {
+        .Ball => "Yarn Ball"
+        .Berry => "Wild Berry"
+        .Fire => "Campfire"
+        .Feather => "Feather"
+        .Lantern => "Glow Lantern"
+        .Treat => "Moon Cookie"
+    }
+}
+
+pub fn item_short_name(k: ItemKind) -> str {
+    match k {
+        .Ball => "Yarn"
+        .Berry => "Berry"
+        .Fire => "Campfire"
+        .Feather => "Feather"
+        .Lantern => "Lantern"
+        .Treat => "Cookie"
+    }
+}
+
+pub fn item_place_line(k: ItemKind) -> str {
+    match k {
+        .Ball => "Tap a roof to roll the yarn ball"
+        .Berry => "Tap a roof to set out a berry"
+        .Fire => "Tap a roof to light a campfire"
+        .Feather => "Tap a roof to toss a feather"
+        .Lantern => "Tap a roof to hang a lantern"
+        .Treat => "Tap a roof to leave a moon cookie"
+    }
+}
+
+priv fn forage_name(b: Biome) -> str {
+    match b {
+        .City => "Street Pretzel"
+        .Meadow => "Honey Apple"
+        .Grove => "Roasted Chestnut"
+        .Shore => "Washed Coconut"
+        .Aurora => "Snowberry"
+    }
+}
+
+priv fn pile_name(b: Biome) -> str {
+    match b {
+        .City => "Dry Leaf Pile"
+        .Meadow => "Fallen Petals"
+        .Grove => "Amber Leaf Pile"
+        .Shore => "Sea Grass Pile"
+        .Aurora => "Soft Snow Drift"
+    }
+}
+
+priv fn creature_name(k: CreatureKind) -> str {
+    match k {
+        .Pigeon => "Rain Pigeon"
+        .Bunny => "Clover Bunny"
+        .Squirrel => "Acorn Squirrel"
+        .Crab => "Moon Crab"
+        .Fox => "Snow Fox"
+    }
+}
+
+pub fn spot_place_label(k: SpotKind) -> str {
+    match k {
+        .Den => "Find a quiet den"
+        .Warm => "Find a warm hearth"
+        .Shelter => "Find a dry shelter"
+        .View => "Find a wide view"
+        .Toy => "Find a play spot"
+        .Snack => "Find a snack patch"
+        .Hangout => "Find a hangout"
+    }
+}
+
+priv fn spot_book_name(k: SpotKind) -> str {
+    match k {
+        .Den => "Quiet den"
+        .Warm => "Warm hearth"
+        .Shelter => "Dry shelter"
+        .View => "Wide view"
+        .Toy => "Play spot"
+        .Snack => "Snack patch"
+        .Hangout => "Hangout"
+    }
+}
+
+pub fn wish_friend_label(b: Biome) -> str {
+    match kind_for_biome(b) {
+        .Pigeon => "Say hi to the Rain Pigeon"
+        .Bunny => "Say hi to the Clover Bunny"
+        .Squirrel => "Say hi to the Acorn Squirrel"
+        .Crab => "Say hi to the Moon Crab"
+        .Fox => "Say hi to the Snow Fox"
+    }
+}
+
+pub fn wish_snack_label(b: Biome) -> str {
+    match b {
+        .City => "Nibble the Street Pretzel"
+        .Meadow => "Nibble the Honey Apple"
+        .Grove => "Nibble the Roasted Chestnut"
+        .Shore => "Nibble the Washed Coconut"
+        .Aurora => "Nibble the Snowberry"
+    }
+}
+
+pub fn wish_gift_label(k: ItemKind) -> str {
+    match k {
+        .Lantern => "Leave a lantern glowing"
+        .Fire => "Light a campfire"
+        .Ball => "Leave a yarn ball"
+        .Berry => "Leave a berry"
+        .Feather => "Toss a feather"
+        .Treat => "Leave a moon cookie"
+    }
+}
+
+pub fn wish_label(w: Wish, biome: Biome) -> str {
+    if !w.active { return "" }
+    match w.kind {
+        .Place => spot_place_label(w.target_spot)
+        .Friend => wish_friend_label(biome)
+        .Snack => wish_snack_label(biome)
+        .Gift => wish_gift_label(w.target_item)
+    }
+}
+
+pub fn goal_title(tier: u32) -> str {
+    if tier == 1u32 { "Keep 2 wishes" }
+    else if tier == 2u32 { "Add 3 keepsakes to the book" }
+    else if tier == 3u32 { "Keep 5 wishes" }
+    else { "" }
+}
+
+pub fn goal_card_title(tier: u32) -> str {
+    if tier == 1u32 { "Keep 2 wishes" }
+    else if tier == 2u32 { "Add 3 keepsakes" }
+    else if tier == 3u32 { "Keep 5 wishes" }
+    else { "" }
+}
+
+pub fn goal_reward(tier: u32) -> str {
+    if tier == 1u32 { "Warm blanket, second pillow and chimney smoke" }
+    else if tier == 2u32 { "Teal blanket and string lights under the eaves" }
+    else if tier == 3u32 { "Potted plant and a porch lantern" }
+    else { "" }
+}
+
+pub fn home_name(tier: u32) -> str {
+    if tier <= 0u32 { "A little house" }
+    else if tier == 1u32 { "A warmer home" }
+    else if tier == 2u32 { "A glowing home" }
+    else { "A dream home" }
+}
+
+@derive(Copy, Eq)
+pub enum TipId { Move, Wish, Home, Journal, Goal, Travel }
+
+pub const TIP_COUNT: u64 = 6u64
+
+pub fn tip_index(t: TipId) -> u64 {
+    match t {
+        .Move => 0u64
+        .Wish => 1u64
+        .Home => 2u64
+        .Journal => 3u64
+        .Goal => 4u64
+        .Travel => 5u64
+    }
+}
+
+pub fn tip_text(t: TipId, touch: bool) -> str {
+    match t {
+        .Move => if touch { "Hold the left side to walk, tap the right to hop" } else { "Move with A/D or arrows, hop with Space or W" },
+        .Wish => "A small wish waits for Mochi today",
+        .Home => "Mochi's house is home. Tap it to tuck Mochi in",
+        .Journal => "New keepsakes are waiting in the journal",
+        .Goal => "Keeping wishes warms up Mochi's home",
+        .Travel => "Walk past the ridge to find new lands",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Toast { Welcome, WelcomeBack, WishKept, HomeTier, Morning }
+
+pub fn toast_text(t: Toast) -> str {
+    match t {
+        .Welcome => "Welcome to Rainy City"
+        .WelcomeBack => "Welcome back"
+        .WishKept => "Wish kept"
+        .HomeTier => "Home feels warmer"
+        .Morning => "Good morning"
+    }
+}
+
+pub fn toast_tag(t: Toast) -> str {
+    match t {
+        .Welcome => ""
+        .WelcomeBack => "Mochi kept your place"
+        .WishKept => "A keepsake for the home"
+        .HomeTier => "Mochi's home grew a little"
+        .Morning => "Home kept Mochi cozy all night"
+    }
+}
+
+pub fn memory_caption() -> str { "Wish kept" }
+pub fn memory_hint(touch: bool) -> str {
+    if touch { "Tap to continue" } else { "Tap or press any key to continue" }
+}

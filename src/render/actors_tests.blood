@@ -1,0 +1,37 @@
+// owns: actor draw checks: Mochi, creatures and items draw without filling the buffer
+// reads: rw_render (actors), rw_content, rw_player, rw_pet
+// writes: nothing
+// invariants: actors draw only inside the stage and emit commands for every kind
+namespace rw_render
+
+test "mochi, creatures and items emit draw commands" {
+    let c = cmd_new(65536u64)
+    let cam = rw_player.camera_new(80.0, 300.0)
+    let p = rw_player.player_new(80.0, 430.0)
+    let fx = rw_player.fx_new()
+    rw_player.fx_pet(mut fx)
+    rw_player.fx_land(mut fx, 500.0)
+    let mood = rw_pet.mood_normal()
+    draw_mochi(mut c, p, fx, mood, cam, 1.0)
+    assert cmd_count(c) >= 10u64
+    let biomes: [rw_content.Biome; 5] = [.City, .Meadow, .Grove, .Shore, .Aurora]
+    for b in biomes {
+        let cre = rw_content.creatures_new(1u64)
+        let _ = rw_content.spawn_at(mut cre, b, 90.0, 450.0, 0.0, 400.0)
+        cmd_clear(mut c)
+        draw_creatures(mut c, cre, cam)
+        assert cmd_count(c) > 3u64
+    }
+    cmd_clear(mut c)
+    let items = rw_content.items_empty()
+    let _ = rw_content.place_item(mut items, .Fire, 60.0, 440.0, 450.0)
+    let _ = rw_content.place_item(mut items, .Lantern, 100.0, 440.0, 450.0)
+    let _ = rw_content.place_item(mut items, .Ball, 120.0, 440.0, 450.0)
+    let _ = rw_content.place_item(mut items, .Berry, 130.0, 440.0, 450.0)
+    let _ = rw_content.place_item(mut items, .Treat, 140.0, 440.0, 450.0)
+    let _ = rw_content.place_item(mut items, .Feather, 150.0, 440.0, 450.0)
+    items.forage.push(rw_content.forage_new(160.0, 444.0, .City))
+    items.piles.push(rw_content.pile_new(170.0, 444.0, .City, 5u64))
+    draw_items(mut c, items, cam, rw_content.palette_at(0.5), 1.0)
+    assert cmd_count(c) > 25u64 && !cmd_full(c)
+}

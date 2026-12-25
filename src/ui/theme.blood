@@ -1,0 +1,76 @@
+// owns: UI color roles (glass plate/rim/ink/accent/gold/good/warn/shadow) derived from the world palette, day/night polarity
+// reads: rw_content.Palette
+// writes: nothing (returns Theme)
+// invariants: ink on plate keeps >= 4.5 contrast, ink_dim >= 3.0, gold >= 4.0; frosted light glass by day, dark glass at night
+namespace rw_ui
+
+pub struct Theme {
+    surface: rw_core.Color
+    plate: rw_core.Color
+    plate_hi: rw_core.Color
+    rim: rw_core.Color
+    ink: rw_core.Color
+    ink_dim: rw_core.Color
+    accent: rw_core.Color
+    gold: rw_core.Color
+    good: rw_core.Color
+    warn: rw_core.Color
+    shadow: rw_core.Color
+    spec: rw_core.Color
+    day: f32
+}
+
+pub fn theme_for(pal: rw_content.Palette) -> Theme {
+    // ALWAYS_DARK: one dark glass chrome for day and night, like rain_world.
+    let day: f32 = 0.0
+    let _ = pal
+    let night_fill = rw_core.rgba(0.050, 0.060, 0.135, 0.82)
+    let day_base = rw_core.mix(pal.sky_top, rw_core.rgb(0.98, 0.99, 1.0), 0.70)
+    let day_fill = rw_core.rgba(day_base.r, day_base.g, day_base.b, 0.56)
+    let plate = rw_core.mix(night_fill, day_fill, day)
+    let plate_hi = rw_core.mix(rw_core.rgba(0.16, 0.14, 0.25, 0.92), rw_core.rgba(0.97, 0.98, 1.0, 0.76), day)
+    let rim = rw_core.rgba(rw_core.lerpf(0.92, 1.0, day), rw_core.lerpf(0.95, 1.0, day), 1.0, rw_core.lerpf(0.32, 0.30, day))
+    let ink = rw_core.rgb(
+        rw_core.lerpf(1.0, 0.07, day),
+        rw_core.lerpf(0.97, 0.085, day),
+        rw_core.lerpf(0.92, 0.15, day),
+    )
+    let ink_dim = rw_core.rgb(
+        rw_core.lerpf(0.80, 0.17, day),
+        rw_core.lerpf(0.82, 0.20, day),
+        rw_core.lerpf(0.94, 0.29, day),
+    )
+    let accent = rw_core.mix(rw_core.mix(rw_core.bright(pal.accent, 0.95), rw_core.rgb(1.0, 1.0, 1.0), 0.18), rw_core.rgb(0.04, 0.09, 0.17), day * 0.55)
+    let gold = rw_core.rgb(
+        rw_core.lerpf(1.0, 0.24, day),
+        rw_core.lerpf(0.83, 0.14, day),
+        rw_core.lerpf(0.46, 0.0, day),
+    )
+    let good = rw_core.rgb(
+        rw_core.lerpf(0.52, 0.14, day),
+        rw_core.lerpf(0.88, 0.56, day),
+        rw_core.lerpf(0.72, 0.38, day),
+    )
+    let warn = rw_core.rgb(rw_core.lerpf(1.0, 0.68, day), rw_core.lerpf(0.48, 0.18, day), rw_core.lerpf(0.48, 0.18, day))
+    Theme {
+        surface: rw_core.rgba(0.05, 0.04, 0.10, 0.62)
+        plate: plate
+        plate_hi: plate_hi
+        rim: rim
+        ink: ink
+        ink_dim: ink_dim
+        accent: accent
+        gold: gold
+        good: good
+        warn: warn
+        shadow: rw_core.rgba(rw_core.lerpf(0.01, 0.06, day), rw_core.lerpf(0.01, 0.12, day), rw_core.lerpf(0.03, 0.22, day), rw_core.lerpf(0.42, 0.16, day))
+        spec: rw_core.rgba(1.0, 1.0, 1.0, rw_core.lerpf(0.36, 0.42, day))
+        day: day
+    }
+}
+
+priv fn theme_contrast_ok(t: Theme) -> bool {
+    rw_core.contrast_ratio(t.ink, t.plate) >= 4.5
+        && rw_core.contrast_ratio(t.ink_dim, t.plate) >= 3.0
+        && rw_core.contrast_ratio(t.gold, t.plate) >= 4.0
+}

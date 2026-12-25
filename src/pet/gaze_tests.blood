@@ -1,0 +1,66 @@
+// owns: checks for attention selection, tracking by proximity, rush narrowing and sleep suspension
+// reads: rw_pet (gaze, state, needs), rw_content, rw_player
+// writes: nothing
+// invariants: gaze tracks a moving target by kind + proximity and releases vanished targets
+namespace rw_pet
+
+test "walking gaze tracks one moving moth behind, then releases a vanished target" {
+    let pet = pet_new()
+    let p = rw_player.player_new(0.0, 0.0)
+    p.vx = 150.0
+    pet.lead.mode = .Walk
+    let items = rw_content.items_empty()
+    items.moths.push(rw_content.Moth { x: -110.0, y: -90.0, vx: 0.0, vy: 0.0, wiggle_phase: 0.0, base_offset: 0.0 })
+    let sense = sense_new(false, 0.0)
+    let c0 = rw_content.cues_empty()
+    update_gaze(mut pet, mut p, 0.02, items, sense, mut c0)
+    assert c0.n >= 1u64 && c0.ids[0u64] == rw_content.SfxId.PetTurn
+    items.moths.push(rw_content.Moth { x: 65.0, y: -80.0, vx: 0.0, vy: 0.0, wiggle_phase: 0.0, base_offset: 0.0 })
+    for _ in 0..30u64 {
+        items.moths[0u64].x += 1.0
+        let c = rw_content.cues_empty()
+        update_gaze(mut pet, mut p, 0.02, items, sense, mut c)
+    }
+    assert pet.gaze.cue.x == -80.0 && pet.gaze.cue.kind == GazeKind.Moth
+    assert p.facing == 1.0 && p.look_x < -0.4 && p.look_y < -0.3
+    let _ = items.moths.try_remove(0u64)
+    let c2 = rw_content.cues_empty()
+    update_gaze(mut pet, mut p, 0.02, items, sense, mut c2)
+    assert !gaze_engaged(pet.gaze)
+}
+
+test "steered running ignores distant sights but still glimpses near ones" {
+    let pet = pet_new()
+    pet.lead.mode = .Walk
+    let p = rw_player.player_new(0.0, 0.0)
+    p.vx = 150.0
+    let items = rw_content.items_empty()
+    items.berries.push(rw_content.berry_new(190.0, 0.0))
+    pet.gaze.hold = 0.0
+    let c = rw_content.cues_empty()
+    update_gaze(mut pet, mut p, 0.02, items, sense_new(false, 0.0), mut c)
+    assert pet.gaze.cue.kind != GazeKind.Food
+    items.berries.push(rw_content.berry_new(-70.0, 0.0))
+    pet.gaze.hold = 0.0
+    pet.gaze.lock = 0.0
+    let c2 = rw_content.cues_empty()
+    update_gaze(mut pet, mut p, 0.02, items, sense_new(false, 0.0), mut c2)
+    assert pet.gaze.cue.kind == GazeKind.Food
+}
+
+test "sleep suspends attention and familiar sights rest" {
+    let pet = pet_new()
+    let p = rw_player.player_new(0.0, 0.0)
+    let items = rw_content.items_empty()
+    items.berries.push(rw_content.berry_new(40.0, -20.0))
+    let c = rw_content.cues_empty()
+    update_gaze(mut pet, mut p, 0.02, items, sense_new(false, 0.0), mut c)
+    assert pet.gaze.cue.kind == GazeKind.Food
+    pet.state = .Sleep
+    let c2 = rw_content.cues_empty()
+    update_gaze(mut pet, mut p, 0.02, items, sense_new(false, 0.0), mut c2)
+    assert pet.gaze.cue.kind == GazeKind.Scan && !gaze_engaged(pet.gaze)
+    pet.state = .Idle
+    gaze_notice(mut pet)
+    assert pet.gaze.hold == 0.0 && pet.gaze.ignore_timer == 0.0
+}

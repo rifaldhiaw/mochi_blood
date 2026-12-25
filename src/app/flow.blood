@@ -1,0 +1,264 @@
+// owns: app flow helpers: input/UI action handling, timers and watch drift, day wish/keep/goals, world taps, finish step (weather + ui timeline)
+// reads: rw_app.Game, rw_host.InputFrame, rw_content, rw_ui, rw_save
+// writes: rw_app.Game passed `mut`; pushes typed GameEvents
+// invariants: UI actions only call owner APIs; wish keep is the only place kept_count grows
+namespace rw_app
+
+@derive(Copy)
+pub struct Cue {
+    valid: bool
+    x: f32
+    y: f32
+}
+
+// Returns true when the debug restart rebuilt the game.
+pub fn apply_input(mut g: Game, inp: rw_host.InputFrame) -> bool {
+    if inp.local_time is .Some(local) { clock_note_local(mut g.clock, local) }
+    if inp.key_debug { g.ui.debug_open = !g.ui.debug_open }
+    if inp.key_sound {
+        rw_audio.toggle_master(mut g.audio)
+        cue_push(mut g, .UiTap)
+    }
+    if inp.key_call { events_push(mut g.events, .PetSignal(.Call)) }
+    if inp.key_intent && g.flow.watch { g.flow.watch_intent = rw_pet.intent_next(g.flow.watch_intent) }
+    if g.ui.debug_open && inp.key_restart && !g.ui.hud_hidden {
+        reset_game(mut g)
+        return true
+    }
+    if inp.key_hints {
+        if memory_active(g.flow) {} else if g.ui.panel == .Hints { rw_ui.ui_set_panel(mut g.ui, .None) } else { rw_ui.ui_set_panel(mut g.ui, .Hints) }
+    }
+    if inp.key_hud { g.ui.hud_hidden = !g.ui.hud_hidden }
+    if !g.ui.hud_hidden && !memory_active(g.flow) {
+        if inp.key_cycle_speed { clock_cycle_speed(mut g.clock) }
+        if inp.time_jump is .Some(p) { clock_jump_period(mut g.clock, p) }
+        if inp.key_biome_next { travel_biome(mut g, rw_content.next_biome(rw_content.biome_at_x(g.player.x))) }
+        if inp.key_biome_prev { travel_biome(mut g, rw_content.prev_biome(rw_content.biome_at_x(g.player.x))) }
+    }
+    if inp.key_watch { set_watch(mut g, !g.flow.watch) }
+    if inp.key_back { handle_back(mut g) }
+    let mut_ai: u64 = 0u64
+    while mut_ai < inp.action_n {
+        let act = inp.actions[mut_ai]
+        apply_ui_action(mut g, act)
+        mut_ai += 1u64
+    }
+    if inp.tap_valid && !memory_active(g.flow) { handle_world_tap(mut g, inp.tap_x, inp.tap_y) }
+    false
+}
+
+priv fn handle_back(mut g: Game) {
+    if memory_active(g.flow) {
+        flow_dismiss_memory(mut g.flow)
+    } else if g.ui.placing is .Some(_) {
+        g.ui.placing = .None
+        cue_push(mut g, .UiClose)
+    } else if g.ui.panel != .None {
+        rw_ui.ui_close_panel(mut g.ui)
+        cue_push(mut g, .UiClose)
+    } else if g.ui.dock_open {
+        g.ui.dock_open = false
+        cue_push(mut g, .UiClose)
+    } else if g.flow.watch {
+        set_watch(mut g, false)
+    }
+}
+
+pub fn apply_ui_action(mut g: Game, action: rw_ui.UiAction) {
+    match action {
+        .Noop => {}
+        .Cuddle => events_push(mut g.events, .PetSignal(.Cuddle))
+        .SelectItem(kind) => {
+            if g.ui.placing is .Some(k) && k == kind {
+                g.ui.placing = .None
+            } else {
+                g.ui.placing = .Some(kind)
+            }
+            rw_ui.ui_close_panel(mut g.ui)
+            cue_push(mut g, .UiSelect)
+        }
+        .TravelBiome(b) => {
+            travel_biome(mut g, b)
+            cue_push(mut g, .UiSelect)
+        }
+        .ToggleWatch => set_watch(mut g, !g.flow.watch)
+        .ToggleDock => {
+            rw_ui.ui_toggle_dock(mut g.ui)
+            cue_push(mut g, .UiTap)
+        }
+        .DismissMemory => flow_dismiss_memory(mut g.flow)
+        .OpenFromDock(p) => {
+            rw_ui.ui_toggle_from_dock(mut g.ui, p)
+            if g.ui.panel == p && p != rw_ui.Panel.None { cue_push(mut g, .UiOpen) } else { cue_push(mut g, .UiClose) }
+            if g.ui.panel == .Journal { rw_save.clear_new(mut g.progress.collect) }
+        }
+        .OpenGoals => {
+            rw_ui.ui_open_goals(mut g.ui)
+            cue_push(mut g, .UiOpen)
+        }
+        .OpenPanel(p) => {
+            rw_ui.ui_set_panel(mut g.ui, p)
+            if p == .Journal { rw_save.clear_new(mut g.progress.collect) }
+        }
+        .ClosePanel => {
+            rw_ui.ui_close_panel(mut g.ui)
+            cue_push(mut g, .UiClose)
+        }
+        .ToggleSound(ch) => {
+            rw_audio.toggle_channel(mut g.audio, ch)
+            cue_push(mut g, .UiTap)
+        }
+        .SetVolume(ch, v) => rw_audio.set_volume(mut g.audio, ch, v)
+        .SetSpeed(s) => {
+            clock_set_speed(mut g.clock, s)
+            cue_push(mut g, .UiSelect)
+        }
+        .SyncTime => {
+            clock_sync_local(mut g.clock)
+            cue_push(mut g, .UiSelect)
+        }
+    }
+}
+
+pub fn step_timers(mut g: Game, dt: f32, inp: rw_host.InputFrame) {
+    let paused = memory_active(g.flow)
+    clock_tick(mut g.clock, dt, paused)
+    flow_tick(mut g.flow, dt, paused, inp.any_key)
+    rw_save.tick_collect(mut g.progress.collect, dt)
+    if g.flow.watch && !paused && g.flow.watch_intent == rw_pet.Intent.Roam {
+        g.flow.biome_drift -= dt
+        if g.flow.biome_drift <= 0.0 {
+            travel_biome(mut g, rw_content.next_biome(rw_content.biome_at_x(g.player.x)))
+        }
+    }
+}
+
+pub fn keep_wish(mut g: Game, fx_x: f32, fx_y: f32) {
+    if !rw_content.keep_wish_state(mut g.wish) { return }
+    events_push(mut g.events, .PetSignal(.WishKept))
+    events_push(mut g.events, .CueAt(.WishKept, fx_x))
+    events_push(mut g.events, .MemoryStart { x: fx_x, y: fx_y })
+    events_push(mut g.events, .Toast(.WishKept))
+    rw_player.fx_pet(mut g.fx)
+    rw_player.fx_pet(mut g.fx)
+    rw_player.fx_hop(mut g.fx)
+}
+
+pub fn step_wish(mut g: Game, dt: f32) {
+    rw_content.tick_wish(mut g.wish, dt)
+    if g.items.placed is .Some(k) {
+        g.items.placed = .None
+        let first = rw_save.note_item(mut g.progress.collect, k)
+        if first { cue_push(mut g, .CollectNew) }
+        if rw_content.match_place(g.wish, k) {
+            keep_wish(mut g, g.items.placed_x, g.items.placed_y)
+        }
+    }
+    let period = clock_period(g.clock)
+    if rw_content.is_night(period) {
+        if rw_content.lapse_night(mut g.wish) { cue_push(mut g, .WishLapse) }
+    } else if !rw_content.wish_day_open(g.wish) {
+        let biome = rw_content.biome_at_x(g.player.x)
+        let choices = rw_world.available_places(g.spots, g.world.plats.view_of(), biome, g.player.x, g.player.y)
+        if rw_content.begin_day(mut g.wish, g.seed, biome, choices.kinds, choices.n) {
+            cue_push(mut g, .WishNew)
+        }
+    }
+}
+
+pub fn step_goals(mut g: Game) {
+    let stage = rw_content.stage_of(rw_content.wish_kept_count(g.wish), rw_save.total_count(g.progress.collect))
+    if stage > g.progress.home_tier {
+        g.progress.home_tier = stage
+        flow_show_toast(mut g.flow, .HomeTier)
+        rw_player.fx_pet(mut g.fx)
+        rw_player.fx_hop(mut g.fx)
+        cue_push(mut g, .CollectNew)
+    }
+}
+
+pub fn wish_cue(g: Game, px: f32, py: f32) -> Cue {
+    let none = Cue { valid: false, x: 0.0, y: 0.0 }
+    if !rw_content.wish_seekable(g.wish) { return none }
+    let biome = rw_content.biome_at_x(px)
+    match rw_content.wish_kind(g.wish) {
+        .Place => {
+            let sp = rw_world.place_target(g.spots, g.world.plats.view_of(), biome, rw_content.wish_target_spot(g.wish), px, py)
+            if sp.valid { Cue { valid: true, x: sp.x, y: sp.y } } else { none }
+        }
+        .Friend => {
+            let f = rw_content.nearest_friend(g.creatures, px, py, rw_content.FRIEND_RANGE)
+            if f.valid { Cue { valid: true, x: f.x, y: f.y } } else { none }
+        }
+        .Snack => {
+            let mut_best = Cue { valid: false, x: 0.0, y: 0.0 }
+            let mut_best_d = rw_content.SNACK_RANGE * rw_content.SNACK_RANGE
+            for f in g.items.forage {
+                let dx = f.x - px
+                let dy = f.y - py
+                let d = dx * dx + dy * dy
+                if d < mut_best_d {
+                    mut_best_d = d
+                    mut_best = Cue { valid: true, x: f.x, y: f.y }
+                }
+            }
+            mut_best
+        }
+        .Gift => none
+    }
+}
+
+priv fn handle_world_tap(mut g: Game, x: f32, y: f32) {
+    let wx = rw_player.stage_to_world_x(g.camera, x)
+    let wy = rw_player.stage_to_world_y(g.camera, y)
+    if g.ui.placing is .Some(kind) {
+        let surf = rw_world.top_surface_at(g.world, wx)
+        if surf.valid && wy > surf.y - 260.0 {
+            if rw_content.place_item(mut g.items, kind, wx, wy, surf.y) {
+                let cue: rw_content.SfxId = match kind {
+                    .Ball => .PlaceBall
+                    .Berry => .PlaceBerry
+                    .Fire => .PlaceFire
+                    .Feather => .PlaceFeather
+                    .Lantern => .PlaceLantern
+                    .Treat => .PlaceTreat
+                }
+                cue_push(mut g, cue)
+                match kind {
+                    .Ball | .Berry | .Treat | .Feather => events_push(mut g.events, .PetSignal(.Offer))
+                    .Fire | .Lantern => {}
+                }
+                g.ui.placing = .None
+            }
+        }
+        return
+    }
+    if g.flow.watch { return }
+    let p = g.player
+    if g.spots.has_nest && rw_core.absf(wx - g.spots.nest.x) < 64.0 && wy > g.spots.nest.y - 96.0 && wy < g.spots.nest.y + 12.0 {
+        if rw_world.at_nest(g.spots, p.x, p.y) {
+            let cues = rw_content.cues_empty()
+            if rw_pet.tuck_in(mut g.pet, mut cues) {
+                for i in 0..cues.n { cue_push(mut g, cues.ids[i]) }
+                events_push(mut g.events, .PetSignal(.NestSleep))
+            }
+            return
+        }
+    }
+    if rw_core.absf(wx - p.x) < 34.0 && rw_core.absf(wy - (p.y - 18.0)) < 46.0 {
+        events_push(mut g.events, .PetSignal(.Cuddle))
+        return
+    }
+    for cr in g.creatures.list {
+        if rw_core.absf(wx - cr.x) < 32.0 && rw_core.absf(wy - (cr.y - 14.0)) < 34.0 {
+            events_push(mut g.events, .PetSignal(.Cuddle))
+            return
+        }
+    }
+}
+
+pub fn step_finish(mut g: Game, dt: f32) {
+    let pal = rw_content.palette_at_biome(g.clock.progress, g.flow.biome)
+    rw_render.weather_update(mut g.weather, dt, pal, LOGICAL_W, LOGICAL_H, g.clock.time)
+    rw_ui.ui_step(mut g.ui, dt)
+}

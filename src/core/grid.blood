@@ -1,0 +1,52 @@
+// owns: sorted-interval spatial index (fixed bucket table over items sorted by x)
+// reads: sorted item lists through x_of/w_of closures at build time
+// writes: Grid value passed `mut`
+// invariants: cells[b] is the first index whose x+w >= origin + b*bucket_w; lookups are O(1)
+namespace rw_core
+
+pub const BUCKETS: u64 = 128
+
+@derive(Copy)
+pub struct Grid {
+    ready: bool
+    origin_x: f32
+    bucket_w: f32
+    cells: [u64; 128]
+}
+
+pub fn grid_empty() -> Grid {
+    Grid { ready: false, origin_x: 0.0, bucket_w: 1.0, cells: [0u64; 128] }
+}
+
+// Build from items sorted by x with non-decreasing x+w (disjoint or touching intervals).
+pub fn grid_build<T>(items: [T], origin_x: f32, span_x: f32, x_of: T -> f32, w_of: T -> f32) -> Grid {
+    let g = grid_empty()
+    let n = items.len()
+    let bw = if span_x > 1.0 { span_x / BUCKETS.to_f32() } else { 1.0 }
+    g.ready = true
+    g.origin_x = origin_x
+    g.bucket_w = bw
+    let i: u64 = 0u64
+    for b in 0..BUCKETS {
+        let left = origin_x + b.to_f32() * bw
+        while i < n && x_of(items[i]) + w_of(items[i]) < left {
+            i += 1u64
+        }
+        g.cells[b] = i
+    }
+    g
+}
+
+// First index that can overlap x or start at/after x. Callers scan forward from here.
+pub fn grid_start(g: Grid, x: f32) -> u64 {
+    if !g.ready { return 0u64 }
+    let raw = (x - g.origin_x) / g.bucket_w
+    let bi = if raw < 0.0 {
+        0u64
+    } else if raw >= (BUCKETS - 1u64).to_f32() {
+        BUCKETS - 1u64
+    } else {
+        raw.to_u64()
+    }
+    g.cells[bi]
+}

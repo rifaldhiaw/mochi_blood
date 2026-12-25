@@ -1,0 +1,612 @@
+// owns: world drawing: visible platforms (bodies, strata, surface decor), biome props (buildings, trees, mill, palms, pines), camps
+// reads: rw_world World/Platform/props, rw_content palette/biome, camera, time
+// writes: CmdBuf passed `mut`
+// invariants: culls to the camera view; visible_range/indexed lookups only; no allocations
+namespace rw_render
+
+pub fn draw_world(mut c: CmdBuf, world: rw_world.World, cam: rw_player.Camera, pal: rw_content.Palette, biome: rw_content.Biome, time: f32) {
+    let x0 = cam.x - 560.0
+    let x1 = cam.x + 560.0
+    let range = rw_world.visible_range(world, x0, x1)
+    let mut_i = range.0
+    while mut_i < range.1 {
+        let plat = world.plats[mut_i]
+        let sx = rw_player.cam_to_stage_x(cam, plat.x)
+        let sy = rw_player.cam_to_stage_y(cam, plat.y)
+        if sx < 1000.0 && sx + plat.w > -40.0 && sy > -80.0 && sy < 700.0 {
+            draw_platform(mut c, plat, sx, sy, pal, biome, time)
+        }
+        mut_i += 1u64
+    }
+}
+
+priv fn draw_platform(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, pal: rw_content.Palette, biome: rw_content.Biome, time: f32) {
+    if biome == .City {
+        draw_city_platform(mut c, plat, sx, sy, pal, time)
+    } else {
+        draw_wild_platform(mut c, plat, sx, sy, pal, biome, time)
+    }
+    draw_props(mut c, plat, sx, sy, pal, time)
+    if plat.camp_x >= 0.0 {
+        let cx = sx + plat.camp_x
+        if cx > -60.0 && cx < 1020.0 {
+            draw_camp(mut c, cx, sy, time, pal.ambient)
+        }
+    }
+}
+
+priv fn city_base(pal: rw_content.Palette) -> rw_core.Color {
+    rw_core.mix(rw_core.rgb(0.09, 0.09, 0.19), rw_core.rgb(0.22, 0.27, 0.41), pal.ambient)
+}
+
+priv fn draw_city_platform(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, pal: rw_content.Palette, time: f32) {
+    let top_col = rw_core.mix(city_base(pal), pal.tint, 0.14)
+    let bottom_col = rw_core.mix(rw_core.rgb(0.0157, 0.0078, 0.0235), rw_core.rgb(0.690, 0.769, 0.871), 0.08 + 0.09 * pal.ambient)
+    let depth = rw_core.maxf(0.0, 700.0 - sy)
+    rw_render.grad_rect(mut c, sx, sy, plat.w, rw_core.minf(300.0, depth), top_col, bottom_col)
+    if depth > 300.0 { rw_render.rect(mut c, sx, sy + 300.0, plat.w, depth - 300.0, bottom_col) }
+    draw_city_rooftop(mut c, plat, sx, sy, top_col, pal, time)
+    draw_city_facade(mut c, plat, sx, sy, top_col, pal)
+    draw_city_lamps(mut c, plat, sx, sy, top_col, pal, time)
+    if pal.light > 0.15 {
+        let rx = if pal.sun_x < 0.5 { sx } else { sx + plat.w - 2.5 }
+        let rh = rw_core.maxf(0.0, 680.0 - sy)
+        rw_render.rect(mut c, rx, sy, 2.5, rh, rw_core.with_a(pal.sky, 0.18 * pal.light))
+    }
+}
+
+// Rooftop festoons, coping trim, brick courses and trailing vine planters.
+priv fn draw_city_rooftop(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, wall: rw_core.Color, pal: rw_content.Palette, time: f32) {
+    let seed = std.f32.to_bits(plat.x).to_u64()
+    let ink = rw_core.rgb(0.055, 0.068, 0.145)
+    let trim = rw_core.mix(wall, pal.sky, 0.38)
+    let glow = 0.15 + 0.85 * pal.window
+    let bays = rw_core.maxf(1.0, std.f32.floor(plat.w / 290.0)).to_u64()
+    let span = (plat.w - 30.0) / bays.to_f32()
+    if span > 175.0 {
+        for i in 0..=bays {
+            let px = sx + 15.0 + span * i.to_f32()
+            let py = sy - 121.0 - 24.0 * rw_core.hash01(seed + i)
+            rw_render.line(mut c, px, sy, px, py - 6.0, 3.5, rw_core.rgba(ink.r, ink.g, ink.b, 0.92))
+            rw_render.rect(mut c, px - 4.0, sy - 13.0, 8.0, 13.0, wall)
+            rw_render.circle(mut c, px, py - 6.0, 3.0, trim)
+            if i == bays { continue }
+            let end_y = sy - 121.0 - 24.0 * rw_core.hash01(seed + i + 1u64)
+            let sag = 32.0 + 12.0 * rw_core.hash01(seed + i + 13u64)
+            rw_render.quad(mut c, px, py, px + span * 0.5, (py + end_y) * 0.5 + sag, px + span, end_y, 1.6, rw_core.rgba(ink.r, ink.g, ink.b, 0.86))
+            draw_festoon_bulbs(mut c, px, py, end_y, span, sag, glow, ink)
+        }
+    }
+    rw_render.rect(mut c, sx, sy + 8.0, plat.w, 10.0, rw_core.rgba(ink.r, ink.g, ink.b, 0.65))
+    rw_render.rect(mut c, sx, sy - 3.0, plat.w, 12.0, trim)
+    rw_render.rect(mut c, sx, sy - 3.0, plat.w, 3.0, rw_core.rgb(1.0, 0.93, 0.82))
+    rw_render.rect(mut c, sx, sy + 8.0, plat.w, 2.0, rw_core.rgba(0.94, 0.97, 1.0, 0.38))
+    let count = (plat.w / 42.0).to_u64()
+    for i in 0..count {
+        let px = sx + 42.0 * i.to_f32()
+        let k = seed + i * 71u64
+        rw_render.rect(mut c, px + 40.0, sy - 2.0, 1.6, 10.0, rw_core.rgba(ink.r, ink.g, ink.b, 0.48))
+        for j in 0..7u64 {
+            let r = rw_core.hash01(k + j)
+            if r < 0.52 { continue }
+            let left = px + (j % 2u64).to_f32() * 15.0
+            rw_render.round_rect(mut c, left, sy + 18.0 + 16.0 * j.to_f32(), 26.0, 13.5, 1.5, rw_core.rgba(trim.r, trim.g, trim.b, 0.22 * (r - 0.38)))
+        }
+        if rw_core.hash01(k + 20u64) < 0.72 { continue }
+        draw_trailing_leaves(mut c, px + 21.0, sy + 4.0, k, pal, time)
+    }
+}
+
+priv fn draw_festoon_bulbs(mut c: CmdBuf, px: f32, py: f32, end_y: f32, span: f32, sag: f32, glow: f32, ink: rw_core.Color) {
+    for j in 1..10u64 {
+        let t = j.to_f32() * 0.1
+        let bx = px + span * t
+        let by = rw_core.lerpf(py, end_y, t) + 2.0 * sag * t * (1.0 - t)
+        let hue = if j % 3u64 == 0u64 { rw_core.rgb(1.0, 0.52, 0.43) } else { rw_core.rgb(1.0, 0.82, 0.43) }
+        rw_render.line(mut c, bx, by, bx, by + 3.0, 2.4, ink)
+        rw_render.glow(mut c, bx, by + 6.0, 17.0, rw_core.rgba(hue.r, hue.g, hue.b, glow * 0.48))
+        rw_render.ellipse(mut c, bx, by + 6.0, 2.7, 3.5, hue)
+        rw_render.circle(mut c, bx, by + 5.5, 1.6, rw_core.rgba(1.0, 0.99, 0.82, 0.52 + 0.46 * glow))
+    }
+}
+
+priv fn draw_trailing_leaves(mut c: CmdBuf, x: f32, y: f32, seed: u64, pal: rw_content.Palette, time: f32) {
+    let dark = nuance(rw_core.rgb(0.04, 0.24, 0.26), pal, 0.02)
+    let mint = nuance(rw_core.rgb(0.26, 0.72, 0.50), pal, 0.08)
+    let sway = std.f32.sin(time * 0.9 + seed.to_f32() * 0.01) * 1.6
+    for s in 0..2u64 {
+        let sx = x + (s.to_f32() - 0.5) * 11.0
+        let count = 3u64 + (rw_core.hash01(seed + s * 13u64 + 31u64) * 4.0).to_u64()
+        rw_render.line(mut c, sx, y - 2.0, sx + sway, y + count.to_f32() * 6.6, 1.8, dark)
+        draw_vine_stem(mut c, sx, y, count, seed + s * 17u64, sway, mint, dark, time)
+    }
+}
+
+priv fn draw_vine_stem(mut c: CmdBuf, sx: f32, y: f32, count: u64, seed: u64, sway: f32, mint: rw_core.Color, dark: rw_core.Color, time: f32) {
+    for j in 0..count {
+        let t = j.to_f32()
+        let dir: f32 = if j % 2u64 == 0u64 { -1.0 } else { 1.0 }
+        let bx = sx + t * 0.65 * std.f32.sin(time + t * 0.4) + sway * t * 0.14
+        let by = y + t * 6.8 + 2.5
+        let leaf = rw_core.mix(mint, dark, 0.12 * t + 0.24 * rw_core.hash01(seed + j))
+        rw_render.push_xform(mut c, bx + dir * 3.2, by, dir * 0.68, 1.0, 1.0)
+        rw_render.ellipse(mut c, 0.0, 0.0, 6.4 - t * 0.42, 3.4 - t * 0.22, leaf)
+        rw_render.pop(mut c)
+    }
+}
+
+priv fn draw_city_lamps(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, top_col: rw_core.Color, pal: rw_content.Palette, time: f32) {
+    let ink = rw_core.rgb(0.055, 0.068, 0.145)
+    let lamp_glow = rw_core.clampf(1.25 - pal.ambient, 0.25, 1.0)
+    let lamp_col = rw_core.rgb(1.0, 0.80, 0.46)
+    let post_col = rw_core.mix(top_col, ink, 0.35)
+    let mut_lx: f32 = 82.0
+    let mut_lk: u64 = 0u64
+    let max_lamps = (plat.w / 150.0).to_u64() + 2u64
+    while mut_lx < plat.w - 74.0 && mut_lk < max_lamps {
+        let seed = std.f32.to_bits(plat.x).to_u64() + mut_lk * 131u64 + 7u64
+        let skip_camp = plat.camp_x >= 0.0 && rw_core.absf(mut_lx - plat.camp_x) < 78.0
+        if !skip_camp && rw_core.hash01(seed + 4u64) < 0.72 {
+            let px = sx + mut_lx
+            let flick = 0.88 + 0.12 * std.f32.sin(time * 2.7 + mut_lx * 0.05)
+            rw_render.round_rect(mut c, px - 1.6, sy - 38.0, 3.2, 38.0, 1.6, post_col)
+            rw_render.round_rect(mut c, px - 1.6, sy - 40.0, 12.0, 3.2, 1.6, post_col)
+            rw_render.glow(mut c, px + 8.0, sy - 30.0, 28.0 + lamp_glow * 14.0, rw_core.rgba(1.0, 0.80, 0.46, 0.16 * lamp_glow * flick))
+            rw_render.glow(mut c, px + 8.0, sy - 30.0, 13.0, rw_core.rgba(1.0, 0.80, 0.46, 0.34 * lamp_glow * flick))
+            rw_render.circle(mut c, px + 8.0, sy - 30.0, 4.2, rw_core.rgba(lamp_col.r, lamp_col.g, lamp_col.b, 0.55 + 0.42 * lamp_glow))
+            rw_render.circle(mut c, px + 7.0, sy - 31.2, 1.5, rw_core.rgba(1.0, 0.97, 0.86, 0.75))
+        }
+        mut_lx += 150.0 + rw_core.hash01(seed + 11u64) * 70.0
+        mut_lk += 1u64
+    }
+}
+
+priv fn draw_wild_platform(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, pal: rw_content.Palette, biome: rw_content.Biome, time: f32) {
+    let top_col = pal.terrain
+    let deep_col = pal.deep
+    let white = rw_core.rgb(1.0, 1.0, 1.0)
+    let depth = rw_core.maxf(0.0, 700.0 - sy)
+    rw_render.grad_rect(mut c, sx, sy + 4.0, plat.w, rw_core.minf(280.0, depth), top_col, deep_col)
+    if depth > 280.0 { rw_render.rect(mut c, sx, sy + 284.0, plat.w, depth - 280.0, deep_col) }
+    let edge_l = rw_core.mix(top_col, white, 0.16)
+    rw_render.rect(mut c, sx, sy + 6.0, 2.4, depth, rw_core.with_a(edge_l, 0.22))
+    rw_render.rect(mut c, sx + plat.w - 2.4, sy + 6.0, 2.4, depth, rw_core.with_a(deep_col, 0.35))
+    draw_strata_rich(mut c, plat, sx, sy, depth, pal, biome)
+    draw_surface_decor_rich(mut c, plat, sx, sy, pal, biome, time)
+    let lip = rw_core.mix(top_col, white, 0.14 + pal.ambient * 0.08)
+    rw_render.round_rect(mut c, sx - 2.0, sy - 4.0, plat.w + 4.0, 8.0, 4.0, lip)
+    rw_render.rect(mut c, sx + 2.0, sy - 3.2, plat.w - 4.0, 1.8, rw_core.rgba(1.0, 1.0, 1.0, 0.20 + pal.light * 0.08))
+    rw_render.rect(mut c, sx, sy + 4.0, plat.w, 4.0, rw_core.with_a(deep_col, 0.55))
+}
+
+priv fn draw_surface_decor(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, pal: rw_content.Palette, biome: rw_content.Biome, time: f32) {
+    let look = rw_content.look_for(biome)
+    let seed_base = std.f32.to_bits(plat.x).to_u64() + std.f32.to_bits(plat.w).to_u64() + 19u64
+    let mut_lx: f32 = 26.0
+    let max_items = (plat.w / 36.0).to_u64() + 2u64
+    let mut_k: u64 = 0u64
+    while mut_lx < plat.w - 24.0 && mut_k < max_items {
+        let r = rw_core.rng_new(seed_base + mut_k * 97u64 + 13u64)
+        let jx = (rw_core.rng_f32(mut r) - 0.5) * 20.0
+        let px = sx + mut_lx + jx
+        let local_x = mut_lx + jx
+        let skip_camp = plat.camp_x >= 0.0 && rw_core.absf(local_x - plat.camp_x) < 62.0
+        if !skip_camp && px > -20.0 && px < 980.0 {
+            let roll = rw_core.rng_f32(mut r)
+            decor_at(mut c, biome, px, sy, roll, mut r, pal, look, time)
+        }
+        mut_lx += 36.0 + rw_core.rng_f32(mut r) * 28.0
+        mut_k += 1u64
+    }
+}
+
+priv fn decor_at(mut c: CmdBuf, biome: rw_content.Biome, px: f32, sy: f32, roll: f32, mut r: rw_core.Rng, pal: rw_content.Palette, look: rw_content.BiomeLook, time: f32) {
+    let tuft = rw_core.mix(pal.terrain, rw_core.rgb(1.0, 1.0, 1.0), 0.16 + pal.ambient * 0.08)
+    match biome {
+        .Meadow => decor_meadow(mut c, px, sy, roll, mut r, pal, look, tuft),
+        .Grove => decor_grove(mut c, px, sy, roll, mut r, pal, look, tuft),
+        .Shore => decor_shore(mut c, px, sy, roll, mut r, tuft),
+        .Aurora => decor_aurora(mut c, px, sy, roll, mut r, pal, time),
+        .City => decor_city(mut c, px, sy, roll, mut r, pal, look, tuft),
+    }
+}
+
+priv fn decor_meadow(mut c: CmdBuf, px: f32, sy: f32, roll: f32, mut r: rw_core.Rng, pal: rw_content.Palette, look: rw_content.BiomeLook, tuft: rw_core.Color) {
+    let tall = 4.0 + rw_core.rng_f32(mut r) * 5.0
+    rw_render.line(mut c, px, sy - 2.0, px - 3.2, sy - 2.0 - tall, 1.5, tuft)
+    rw_render.line(mut c, px + 1.5, sy - 2.0, px + 3.6, sy - 2.0 - tall * 0.86, 1.5, tuft)
+    if roll < 0.6 {
+        let fc = if rw_core.rng_f32(mut r) < 0.5 { pal.accent } else { rw_core.rgb(1.0, 0.86, 0.46) }
+        let _ = look
+        rw_render.circle(mut c, px, sy - 10.0 - tall, 3.0, fc)
+        rw_render.circle(mut c, px - 3.0, sy - 7.0 - tall, 2.4, fc)
+        rw_render.circle(mut c, px + 3.0, sy - 7.0 - tall, 2.4, fc)
+    }
+}
+
+priv fn decor_grove(mut c: CmdBuf, px: f32, sy: f32, roll: f32, mut r: rw_core.Rng, pal: rw_content.Palette, look: rw_content.BiomeLook, tuft: rw_core.Color) {
+    let tall = 3.5 + rw_core.rng_f32(mut r) * 4.5
+    rw_render.line(mut c, px, sy - 2.0, px - 3.0, sy - 2.0 - tall, 1.5, tuft)
+    rw_render.line(mut c, px + 1.4, sy - 2.0, px + 3.2, sy - 2.0 - tall * 0.8, 1.5, tuft)
+    if roll < 0.36 {
+        rw_render.round_rect(mut c, px - 1.5, sy - 8.0, 3.0, 6.0, 1.5, rw_core.rgb(0.96, 0.88, 0.76))
+        rw_render.ellipse(mut c, px, sy - 8.0, 5.4, 3.2, pal.accent)
+        let _ = look
+    } else if roll < 0.62 {
+        rw_render.ellipse(mut c, px, sy - 3.0, 4.2, 1.7, pal.accent)
+    }
+}
+
+priv fn decor_shore(mut c: CmdBuf, px: f32, sy: f32, roll: f32, mut r: rw_core.Rng, tuft: rw_core.Color) {
+    if roll < 0.3 {
+        let tall = 3.5 + rw_core.rng_f32(mut r) * 4.0
+        rw_render.line(mut c, px, sy - 2.0, px - 3.0, sy - 2.0 - tall, 1.5, tuft)
+        rw_render.line(mut c, px + 1.2, sy - 2.0, px + 3.2, sy - 2.0 - tall * 0.8, 1.5, tuft)
+    } else if roll < 0.56 {
+        rw_render.tri(mut c, px - 3.8, sy - 2.4, px + 3.8, sy - 2.4, px, sy - 8.4, rw_core.rgb(1.0, 0.88, 0.82))
+        rw_render.circle(mut c, px, sy - 3.6, 1.7, rw_core.rgb(0.92, 0.97, 1.0))
+    } else if roll < 0.7 {
+        let star = rw_core.rgb(1.0, 0.72, 0.52)
+        rw_render.line(mut c, px - 4.0, sy - 3.0, px + 4.0, sy - 3.0, 1.8, star)
+        rw_render.line(mut c, px - 2.2, sy - 5.6, px + 2.2, sy - 1.4, 1.6, star)
+        rw_render.line(mut c, px - 2.2, sy - 1.4, px + 2.2, sy - 5.6, 1.6, star)
+    }
+}
+
+priv fn decor_aurora(mut c: CmdBuf, px: f32, sy: f32, roll: f32, mut r: rw_core.Rng, pal: rw_content.Palette, time: f32) {
+    let snow_c = rw_core.mix(pal.terrain, rw_core.rgb(1.0, 1.0, 1.0), 0.3)
+    rw_render.ellipse(mut c, px, sy - 2.0, 7.0 + rw_core.rng_f32(mut r) * 6.0, 3.0, snow_c)
+    if roll < 0.42 {
+        let pulse = 0.7 + 0.3 * std.f32.sin(time * 2.2 + px * 0.08)
+        let ice = rw_core.with_a(rw_core.rgb(0.78, 0.94, 1.0), 0.8 * pulse)
+        let ih = 6.0 + rw_core.rng_f32(mut r) * 5.0
+        rw_render.line(mut c, px, sy - 2.0, px, sy - 2.0 - ih * 1.7, 2.0, ice)
+        rw_render.line(mut c, px - 3.4, sy - 2.0 - ih * 0.8, px + 3.4, sy - 2.0 - ih * 0.8, 1.7, ice)
+    }
+}
+
+priv fn decor_city(mut c: CmdBuf, px: f32, sy: f32, roll: f32, mut r: rw_core.Rng, pal: rw_content.Palette, look: rw_content.BiomeLook, tuft: rw_core.Color) {
+    if roll < 0.42 {
+        let tall = 4.0 + rw_core.rng_f32(mut r) * 4.0
+        rw_render.line(mut c, px, sy - 2.0, px - 2.6, sy - 2.0 - tall, 1.5, tuft)
+        rw_render.line(mut c, px + 1.4, sy - 2.0, px + 3.2, sy - 2.0 - tall * 0.8, 1.5, tuft)
+    } else if roll < 0.58 {
+        rw_render.circle(mut c, px, sy - 4.0, 3.2, rw_core.with_a(look.particle_a, 0.5))
+        rw_render.ring(mut c, px, sy - 4.0, 5.5, 1.0, rw_core.with_a(look.particle_b, 0.25))
+        let _ = pal
+    }
+}
+
+priv fn draw_props(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, pal: rw_content.Palette, time: f32) {
+    let count = rw_world.prop_count(plat)
+    for k in 0..count {
+        let prop = rw_world.prop_at(plat, k)
+        if !prop.present { continue }
+        let px = sx + (prop.x - plat.x)
+        if px < -140.0 || px > 1100.0 { continue }
+        draw_prop(mut c, prop.kind, px, sy, prop.scale, prop.seed, prop.variant, pal, time)
+    }
+}
+
+priv fn draw_prop_legacy(mut c: CmdBuf, kind: rw_world.PropKind, px: f32, sy: f32, scale: f32, variant: u64, pal: rw_content.Palette, time: f32) {
+    match kind {
+        .CityShop | .MeadowMill | .GroveCabin | .BeachHut | .SnowLodge => draw_prop_building(mut c, kind, px, sy, scale, pal, time),
+        .PlanterTree | .BlossomTree | .AmberTree | .ShorePalm | .SnowPine => draw_prop_plant(mut c, kind, px, sy, scale, variant, pal),
+    }
+}
+
+priv fn draw_prop_building(mut c: CmdBuf, kind: rw_world.PropKind, px: f32, sy: f32, s: f32, pal: rw_content.Palette, time: f32) {
+    let wl = rw_core.with_a(rw_core.rgb(1.0, 0.84, 0.5), 0.35 + 0.6 * pal.window)
+    match kind {
+        .CityShop => {
+            let w = 92.0 * s
+            let h = 74.0 * s
+            rw_render.rect(mut c, px - w * 0.5, sy - h, w, h, rw_core.rgb(0.22, 0.2, 0.34))
+            rw_render.round_rect(mut c, px - w * 0.5 - 6.0, sy - h - 8.0, w + 12.0, 12.0, 4.0, rw_core.rgb(0.55, 0.3, 0.42))
+            for i in 0..4u64 {
+                rw_render.rect(mut c, px - w * 0.5 + 4.0 + i.to_f32() * (w / 4.0), sy - h - 4.0, w / 8.0, 8.0, if i % 2u64 == 0u64 { rw_core.rgb(0.9, 0.9, 0.96) } else { rw_core.rgb(0.85, 0.4, 0.45) })
+            }
+            rw_render.round_rect(mut c, px - 12.0 * s, sy - 44.0 * s, 24.0 * s, 44.0 * s, 6.0, rw_core.rgb(0.1, 0.08, 0.16))
+            rw_render.round_rect(mut c, px - w * 0.5 + 10.0, sy - h + 16.0, 16.0, 14.0, 3.0, wl)
+            rw_render.round_rect(mut c, px + w * 0.5 - 26.0, sy - h + 16.0, 16.0, 14.0, 3.0, wl)
+        }
+        .MeadowMill => {
+            let h = 92.0 * s
+            rw_render.round_rect(mut c, px - 26.0 * s, sy - h * 0.8, 52.0 * s, h * 0.8, 8.0, rw_core.rgb(0.82, 0.78, 0.7))
+            rw_render.tri(mut c, px - 34.0 * s, sy - h * 0.8, px + 34.0 * s, sy - h * 0.8, px, sy - h * 1.12, rw_core.rgb(0.55, 0.32, 0.3))
+            for i in 0..4u64 {
+                let a = time * 0.6 + i.to_f32() * 1.5708
+                let ex = px + std.f32.cos(a) * 34.0 * s
+                let ey = (sy - h * 0.8 + 4.0) + std.f32.sin(a) * 34.0 * s
+                rw_render.line(mut c, px, sy - h * 0.8 + 4.0, ex, ey, 4.0, rw_core.rgb(0.9, 0.86, 0.78))
+                rw_render.round_rect(mut c, ex - 6.0, ey - 12.0 * s, 12.0, 24.0 * s, 3.0, rw_core.rgb(0.96, 0.93, 0.86))
+            }
+            rw_render.round_rect(mut c, px - 10.0 * s, sy - 34.0 * s, 20.0 * s, 34.0 * s, 5.0, rw_core.rgb(0.32, 0.2, 0.16))
+        }
+        .GroveCabin => {
+            let h = 64.0 * s
+            rw_render.round_rect(mut c, px - 36.0 * s, sy - h, 72.0 * s, h, 8.0, rw_core.rgb(0.42, 0.28, 0.2))
+            rw_render.tri(mut c, px - 46.0 * s, sy - h, px + 46.0 * s, sy - h, px, sy - h - 30.0 * s, rw_core.rgb(0.32, 0.2, 0.16))
+            rw_render.round_rect(mut c, px - 10.0 * s, sy - 30.0 * s, 20.0 * s, 30.0 * s, 4.0, rw_core.rgb(0.2, 0.13, 0.1))
+            rw_render.round_rect(mut c, px - 28.0 * s, sy - h + 14.0, 15.0, 14.0, 3.0, wl)
+            rw_render.round_rect(mut c, px + 13.0 * s, sy - h + 14.0, 15.0, 14.0, 3.0, wl)
+        }
+        .BeachHut => {
+            let w = 70.0 * s
+            let h = 54.0 * s
+            rw_render.rect(mut c, px - w * 0.5, sy - h, w, h, rw_core.rgb(0.72, 0.62, 0.48))
+            rw_render.tri(mut c, px - w * 0.5 - 8.0, sy - h, px + w * 0.5 + 8.0, sy - h, px, sy - h - 26.0 * s, rw_core.rgb(0.78, 0.62, 0.36))
+            rw_render.round_rect(mut c, px - 10.0, sy - 32.0, 20.0, 32.0, 4.0, rw_core.rgb(0.26, 0.2, 0.16))
+            rw_render.round_rect(mut c, px + 14.0, sy - h + 12.0, 15.0, 14.0, 3.0, wl)
+        }
+        .SnowLodge => {
+            let w = 96.0 * s
+            let h = 60.0 * s
+            rw_render.round_rect(mut c, px - w * 0.5, sy - h, w, h, 8.0, rw_core.rgb(0.36, 0.28, 0.3))
+            rw_render.tri(mut c, px - w * 0.5 - 10.0, sy - h, px + w * 0.5 + 10.0, sy - h, px, sy - h - 34.0 * s, rw_core.rgb(0.82, 0.86, 0.94))
+            rw_render.tri(mut c, px - w * 0.5, sy - h, px + w * 0.5, sy - h, px, sy - h - 22.0 * s, rw_core.rgb(0.5, 0.42, 0.48))
+            rw_render.round_rect(mut c, px - 12.0 * s, sy - 34.0 * s, 24.0 * s, 34.0 * s, 5.0, rw_core.rgb(0.16, 0.12, 0.16))
+            rw_render.round_rect(mut c, px - w * 0.5 + 12.0, sy - h + 14.0, 16.0, 14.0, 3.0, wl)
+            rw_render.round_rect(mut c, px + w * 0.5 - 28.0, sy - h + 14.0, 16.0, 14.0, 3.0, wl)
+        }
+        .PlanterTree | .BlossomTree | .AmberTree | .ShorePalm | .SnowPine => {}
+    }
+}
+
+priv fn draw_prop_plant(mut c: CmdBuf, kind: rw_world.PropKind, px: f32, sy: f32, s: f32, variant: u64, pal: rw_content.Palette) {
+    match kind {
+        .PlanterTree => {
+            let th = 34.0 * s
+            rw_render.rect(mut c, px - 4.0, sy - th, 8.0, th, rw_core.rgb(0.24, 0.16, 0.14))
+            let green = rw_core.mix(pal.terrain, rw_core.rgb(0.4, 0.72, 0.45), 0.5)
+            rw_render.circle(mut c, px, sy - th - 16.0 * s, 22.0 * s, green)
+            rw_render.circle(mut c, px - 14.0 * s, sy - th - 6.0 * s, 14.0 * s, green)
+            rw_render.circle(mut c, px + 14.0 * s, sy - th - 8.0 * s, 13.0 * s, green)
+        }
+        .BlossomTree => {
+            let th = 40.0 * s
+            rw_render.rect(mut c, px - 5.0, sy - th, 10.0, th, rw_core.rgb(0.3, 0.18, 0.16))
+            let pink = rw_core.mix(pal.accent, rw_core.rgb(1.0, 0.85, 0.9), 0.5)
+            rw_render.circle(mut c, px, sy - th - 22.0 * s, 26.0 * s, pink)
+            rw_render.circle(mut c, px - 18.0 * s, sy - th - 8.0 * s, 16.0 * s, pink)
+            rw_render.circle(mut c, px + 18.0 * s, sy - th - 10.0 * s, 15.0 * s, pink)
+        }
+        .AmberTree => {
+            let th = 36.0 * s
+            rw_render.rect(mut c, px - 5.0, sy - th, 10.0, th, rw_core.rgb(0.3, 0.18, 0.12))
+            let amber = rw_core.mix(pal.accent, rw_core.rgb(1.0, 0.6, 0.25), 0.5)
+            rw_render.circle(mut c, px, sy - th - 20.0 * s, 26.0 * s, amber)
+            rw_render.circle(mut c, px - 17.0 * s, sy - th - 8.0 * s, 15.0 * s, amber)
+            rw_render.circle(mut c, px + 17.0 * s, sy - th - 10.0 * s, 14.0 * s, amber)
+        }
+        .ShorePalm => {
+            let th = 58.0 * s
+            let lean = if variant % 2u64 == 0u64 { 10.0 } else { -10.0 }
+            rw_render.quad(mut c, px, sy, px + lean * 0.5, sy - th * 0.5, px + lean, sy - th, 6.0, rw_core.rgb(0.42, 0.32, 0.24))
+            let leaf = rw_core.mix(pal.terrain, rw_core.rgb(0.35, 0.75, 0.55), 0.45)
+            let tx = px + lean
+            for i in 0..5u64 {
+                let a = -2.6 + i.to_f32() * 0.65
+                let ex = tx + std.f32.cos(a) * 26.0 * s
+                let ey = (sy - th) + std.f32.sin(a) * 18.0 * s + 6.0
+                rw_render.quad(mut c, tx, sy - th, tx + (ex - tx) * 0.5, sy - th - 10.0, ex, ey, 5.0, leaf)
+            }
+        }
+        .SnowPine => {
+            let th = 28.0 * s
+            rw_render.rect(mut c, px - 4.0, sy - th, 8.0, th, rw_core.rgb(0.26, 0.2, 0.2))
+            let green = rw_core.mix(pal.terrain, rw_core.rgb(0.16, 0.32, 0.34), 0.55)
+            let snow = rw_core.rgb(0.94, 0.97, 1.0)
+            rw_render.tri(mut c, px - 22.0 * s, sy - th + 14.0, px + 22.0 * s, sy - th + 14.0, px, sy - th - 12.0 * s, green)
+            rw_render.tri(mut c, px - 18.0 * s, sy - th + 2.0, px + 18.0 * s, sy - th + 2.0, px, sy - th - 26.0 * s, green)
+            rw_render.tri(mut c, px - 12.0 * s, sy - th - 10.0, px + 12.0 * s, sy - th - 10.0, px, sy - th - 40.0 * s, green)
+            rw_render.tri(mut c, px - 8.0, sy - th - 24.0 * s, px + 8.0, sy - th - 24.0 * s, px, sy - th - 40.0 * s, snow)
+        }
+        .CityShop | .MeadowMill | .GroveCabin | .BeachHut | .SnowLodge => {}
+    }
+}
+
+priv fn draw_camp(mut c: CmdBuf, cx: f32, cy: f32, time: f32, ambient: f32) {
+    let brightness = rw_core.clampf(1.5 - ambient * 1.5, 0.25, 1.0)
+    let logs = rw_core.rgb(0.290, 0.243, 0.239)
+    let stone = rw_core.rgb(0.42, 0.42, 0.50)
+    rw_render.circle(mut c, cx - 22.0, cy - 3.0, 5.0, rw_core.with_a(stone, 0.62))
+    rw_render.circle(mut c, cx + 22.0, cy - 3.0, 5.0, rw_core.with_a(stone, 0.62))
+    rw_render.round_rect(mut c, cx - 30.0, cy - 8.0, 60.0, 8.0, 4.0, logs)
+    rw_render.round_rect(mut c, cx - 24.0, cy - 16.0, 48.0, 8.0, 4.0, rw_core.rgb(logs.r * 1.12, logs.g * 1.12, logs.b * 1.12))
+    let flicker = (1.0 + std.f32.sin(time * 15.0) * 0.1) * brightness
+    rw_render.glow(mut c, cx, cy - 12.0, 130.0 * flicker, rw_core.rgba(1.0, 0.8, 0.502, 0.09 * brightness))
+    rw_render.glow(mut c, cx, cy - 12.0, 64.0 * flicker, rw_core.rgba(1.0, 0.667, 0.0, 0.22 * brightness))
+    let sway = std.f32.sin(time * 10.0) * 4.0
+    let tip_y = cy - 25.0 - 10.0 * flicker
+    rw_render.tri(mut c, cx + sway * 0.3, tip_y, cx + 16.0, cy - 16.0, cx - 16.0, cy - 16.0, rw_core.rgba(1.0, 0.541, 0.396, brightness * 0.82))
+    rw_render.tri(mut c, cx - sway * 0.2, cy - 19.0 - 8.0 * flicker, cx + 10.0, cy - 16.0, cx - 10.0, cy - 16.0, rw_core.rgba(1.0, 0.835, 0.310, brightness))
+    rw_render.ellipse(mut c, cx, cy - 18.0, 4.4, 5.8 * flicker, rw_core.rgba(1.0, 0.96, 0.78, 0.82 * brightness))
+    for i in 0..5u64 {
+        let cyc = (time * 0.55 + i.to_f32() * 0.23) % 1.0
+        let sx = cx + std.f32.sin(time * 2.0 + i.to_f32() * 2.3) * (5.0 + cyc * 12.0)
+        let sy = cy - 22.0 - cyc * 46.0
+        let sa = (1.0 - cyc) * brightness * 0.85
+        rw_render.circle(mut c, sx, sy, 2.4 * (1.0 - cyc) + 0.8, rw_core.rgba(1.0, 0.78, 0.40, sa))
+    }
+    let bx = cx + 62.0
+    let log_col = rw_core.rgb(0.32, 0.25, 0.24)
+    rw_render.round_rect(mut c, bx, cy - 22.0, 62.0, 8.0, 4.0, log_col)
+    rw_render.round_rect(mut c, bx + 7.0, cy - 22.0, 8.0, 22.0, 3.0, log_col)
+    rw_render.round_rect(mut c, bx + 45.0, cy - 22.0, 8.0, 22.0, 3.0, log_col)
+    rw_render.round_rect(mut c, bx + 52.0, cy - 38.0, 8.0, 38.0, 3.0, log_col)
+    rw_render.round_rect(mut c, bx, cy - 38.0, 62.0, 8.0, 4.0, log_col)
+}
+
+priv fn draw_strata_rich(mut c: CmdBuf, plat: rw_world.Platform, x: f32, y: f32, depth_in: f32, pal: rw_content.Palette, biome: rw_content.Biome) {
+    let seed = std.f32.to_bits(plat.x).to_u64()
+    let deep = pal.deep
+    let top = pal.terrain
+    let light = rw_core.mix(top, rw_core.rgb(1.0, 0.97, 0.86), pal.ambient * 0.46)
+    let depth = if depth_in < 0.0 { 0.0 } else { depth_in }
+    let grad_h = rw_core.minf(depth, 280.0)
+    rw_render.grad_rect(mut c, x, y + 7.0, plat.w, grad_h, rw_core.with_a(deep, 0.32), rw_core.with_a(deep, 0.86))
+    let count = (plat.w / 21.0).to_u64()
+    let rows = (depth / 32.0).to_u64() + 1u64
+    for i in 0..count {
+        let px = x + 10.5 + i.to_f32() * 21.0
+        let k = seed + i * 23u64
+        let h = 6.0 + rw_core.hash01(k) * 12.0
+        let rx = 5.0 + 5.5 * rw_core.hash01(k + 7u64)
+        if biome != .Shore {
+            rw_render.ellipse(mut c, px, y + 8.0, rx, h * 0.78, rw_core.rgba(deep.r, deep.g, deep.b, 0.30))
+            rw_render.ellipse(mut c, px, y + 5.0, rx, h * 0.70, top)
+        }
+        if biome == .Aurora {
+            rw_render.tri(mut c, px - 4.0, y + 8.0, px + 4.0, y + 8.0, px - 0.5, y + h * 2.6, rw_core.rgba(light.r, light.g, light.b, 0.62))
+        } else if biome != .Shore {
+            let height = 3.0 + rw_core.hash01(k + 5u64) * 14.0
+            rw_render.tri(mut c, px - 5.0, y, px + 3.0, y, px - 8.0, y - height, top)
+            rw_render.tri(mut c, px - 2.0, y, px + 5.0, y, px + 7.0, y - height * 0.80, light)
+        }
+        for j in 0..rows {
+            let dy = 30.0 + j.to_f32() * 32.0 + rw_core.hash01(k + j + 11u64) * 29.0
+            if dy > depth { continue }
+            let r = rw_core.hash01(k + j + 3u64)
+            rw_render.ellipse(mut c, px + r * 5.0 - 2.5, y + dy, 1.5 + 6.0 * r, 1.0 + 2.0 * r, rw_core.rgba(light.r, light.g, light.b, 0.06 + 0.12 * r))
+        }
+    }
+}
+
+priv fn draw_surface_decor_rich(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, pal: rw_content.Palette, biome: rw_content.Biome, time: f32) {
+    let look = rw_content.look_for(biome)
+    let white = rw_core.rgb(1.0, 1.0, 1.0)
+    let stem_col = rw_core.mix(pal.terrain, pal.deep, 0.35)
+    let tuft_col = rw_core.mix(pal.terrain, white, 0.10 + pal.ambient * 0.08)
+    let seed_base = std.f32.to_bits(plat.x).to_u64() + std.f32.to_bits(plat.w).to_u64() + 19u64
+    let mut_lx: f32 = 30.0
+    let mut_k: u64 = 0u64
+    let max_items = (plat.w / 36.0).to_u64() + 2u64
+    while mut_lx < plat.w - 24.0 && mut_k < max_items {
+        let r = rw_core.rng_new(seed_base + mut_k * 97u64 + 13u64)
+        let jx = (rw_core.rng_f32(mut r) - 0.5) * 20.0
+        let px = sx + mut_lx + jx
+        let local_x = mut_lx + jx
+        let skip_camp = plat.camp_x >= 0.0 && rw_core.absf(local_x - plat.camp_x) < 62.0
+        if !skip_camp && px > -20.0 && px < 980.0 {
+            let roll = rw_core.rng_f32(mut r)
+            match biome {
+                .Meadow => {
+                    let tall = 4.0 + rw_core.rng_f32(mut r) * 5.0
+                    rw_render.line(mut c, px, sy - 2.0, px - 3.2, sy - 2.0 - tall, 1.5, rw_core.with_a(tuft_col, 0.85))
+                    rw_render.line(mut c, px + 1.5, sy - 2.0, px + 3.6, sy - 2.0 - tall * 0.86, 1.5, rw_core.with_a(tuft_col, 0.80))
+                    if roll < 0.62 {
+                        let fh = 7.0 + rw_core.rng_f32(mut r) * 5.0
+                        let fx = px + (rw_core.rng_f32(mut r) - 0.5) * 5.0
+                        let fy = sy - 2.0 - fh
+                        let fc = if rw_core.rng_f32(mut r) < 0.5 { nuance(look.particle_a, pal, 0.08) } else { nuance(look.particle_b, pal, 0.12) }
+                        let gold = nuance(rw_core.rgb(1.0, 0.86, 0.46), pal, 0.06)
+                        rw_render.line(mut c, px, sy - 2.0, fx, fy, 1.6, rw_core.with_a(stem_col, 0.92))
+                        let pr = 1.7 + rw_core.rng_f32(mut r) * 0.7
+                        rw_render.circle(mut c, fx, fy - pr * 1.05, pr, rw_core.with_a(fc, 0.96))
+                        rw_render.circle(mut c, fx - pr * 1.05, fy, pr, rw_core.with_a(fc, 0.96))
+                        rw_render.circle(mut c, fx + pr * 1.05, fy, pr, rw_core.with_a(fc, 0.96))
+                        rw_render.circle(mut c, fx, fy + pr * 0.85, pr, rw_core.with_a(fc, 0.96))
+                        rw_render.circle(mut c, fx, fy, pr * 0.62, rw_core.rgba(gold.r, gold.g, gold.b, 0.98))
+                    }
+                }
+                .Grove => {
+                    let gcol = nuance(rw_core.mix(look.terrain_day, look.particle_b, 0.32), pal, 0.10)
+                    let tall = 3.5 + rw_core.rng_f32(mut r) * 4.5
+                    rw_render.line(mut c, px, sy - 2.0, px - 3.0, sy - 2.0 - tall, 1.5, rw_core.with_a(gcol, 0.82))
+                    rw_render.line(mut c, px + 1.4, sy - 2.0, px + 3.2, sy - 2.0 - tall * 0.8, 1.5, rw_core.with_a(gcol, 0.78))
+                    if roll < 0.40 {
+                        let mh = 5.0 + rw_core.rng_f32(mut r) * 4.0
+                        let cap_col = nuance(rw_core.mix(look.particle_a, look.deep_day, 0.18), pal, 0.08)
+                        let cream = nuance(rw_core.rgb(0.96, 0.88, 0.76), pal, 0.10)
+                        rw_render.round_rect(mut c, px - 1.5, sy - 2.0 - mh, 3.0, mh, 1.5, rw_core.with_a(cream, 0.95))
+                        rw_render.ellipse(mut c, px, sy - 2.0 - mh, 5.4, 3.2, rw_core.with_a(cap_col, 0.96))
+                        rw_render.circle(mut c, px - 1.8, sy - 3.0 - mh, 0.9, rw_core.rgba(1.0, 0.97, 0.90, 0.80))
+                    } else if roll < 0.66 {
+                        let leaf = nuance(look.particle_b, pal, 0.10)
+                        rw_render.ellipse(mut c, px, sy - 3.0, 4.0, 1.6, rw_core.with_a(leaf, 0.82))
+                    }
+                }
+                .Shore => {
+                    if roll < 0.32 {
+                        let tall = 3.5 + rw_core.rng_f32(mut r) * 4.0
+                        let gc = nuance(rw_core.mix(look.terrain_day, look.deep_day, 0.22), pal, 0.10)
+                        rw_render.line(mut c, px, sy - 2.0, px - 3.0, sy - 2.0 - tall, 1.5, rw_core.with_a(gc, 0.75))
+                        rw_render.line(mut c, px + 1.2, sy - 2.0, px + 3.2, sy - 2.0 - tall * 0.8, 1.5, rw_core.with_a(gc, 0.70))
+                    } else if roll < 0.58 {
+                        let shell = nuance(rw_core.rgb(1.0, 0.88, 0.82), pal, 0.12)
+                        let pearl = nuance(rw_core.rgb(0.92, 0.97, 1.0), pal, 0.10)
+                        rw_render.tri(mut c, px - 3.8, sy - 2.4, px + 3.8, sy - 2.4, px, sy - 8.4, rw_core.with_a(shell, 0.92))
+                        rw_render.circle(mut c, px, sy - 3.6, 1.7, rw_core.with_a(pearl, 0.95))
+                    } else if roll < 0.72 {
+                        let star = nuance(rw_core.rgb(1.0, 0.72, 0.52), pal, 0.10)
+                        rw_render.line(mut c, px - 4.0, sy - 3.0, px + 4.0, sy - 3.0, 1.8, rw_core.with_a(star, 0.85))
+                        rw_render.line(mut c, px - 2.2, sy - 5.6, px + 2.2, sy - 1.4, 1.6, rw_core.with_a(star, 0.80))
+                        rw_render.line(mut c, px - 2.2, sy - 1.4, px + 2.2, sy - 5.6, 1.6, rw_core.with_a(star, 0.80))
+                    }
+                }
+                .Aurora => {
+                    let snow_c = nuance(rw_core.mix(look.terrain_day, white, 0.18), pal, 0.10)
+                    rw_render.ellipse(mut c, px, sy - 2.0, 7.0 + rw_core.rng_f32(mut r) * 6.0, 3.0, rw_core.with_a(snow_c, 0.86))
+                    if roll < 0.48 {
+                        let ice = nuance(rw_core.mix(rw_core.rgb(0.78, 0.94, 1.0), white, 0.35), pal, 0.06)
+                        let ih = 6.0 + rw_core.rng_f32(mut r) * 5.0
+                        let pulse = 0.70 + 0.30 * std.f32.sin(time * 2.2 + px * 0.08)
+                        rw_render.line(mut c, px, sy - 2.0, px, sy - 2.0 - ih * 1.7, 2.0, rw_core.rgba(ice.r, ice.g, ice.b, 0.85 * pulse))
+                        rw_render.line(mut c, px - 3.4, sy - 2.0 - ih * 0.8, px + 3.4, sy - 2.0 - ih * 0.8, 1.7, rw_core.rgba(ice.r, ice.g, ice.b, 0.72 * pulse))
+                    }
+                }
+                .City => {
+                    if roll < 0.42 {
+                        let tall = 4.0 + rw_core.rng_f32(mut r) * 4.0
+                        rw_render.line(mut c, px, sy - 2.0, px - 2.6, sy - 2.0 - tall, 1.5, rw_core.with_a(tuft_col, 0.85))
+                        rw_render.line(mut c, px + 1.4, sy - 2.0, px + 3.2, sy - 2.0 - tall * 0.8, 1.5, rw_core.with_a(tuft_col, 0.80))
+                    }
+                }
+            }
+        }
+        mut_lx += 36.0 + rw_core.rng_f32(mut r) * 28.0
+        mut_k += 1u64
+    }
+}
+
+priv fn draw_city_facade(mut c: CmdBuf, plat: rw_world.Platform, sx: f32, sy: f32, top_col: rw_core.Color, pal: rw_content.Palette) {
+    if plat.w < 240.0 { return }
+    let w_w: f32 = 140.0
+    let w_h: f32 = 208.0
+    let pad: f32 = 80.0
+    let body_top: f32 = 50.0
+    let available = 2000.0 - body_top
+    let cols = (plat.w / (w_w + pad)).to_u64()
+    let rows = (available / (w_h + pad)).to_u64()
+    let span = plat.w - pad * 2.0 - w_w
+    let step_x = if cols > 1u64 { span / (cols - 1u64).to_f32() } else { 0.0 }
+    let seed_u: u64 = std.f32.to_bits(plat.x).to_u64() ^ (std.f32.to_bits(plat.y).to_u64() << 1u64) ^ (std.f32.to_bits(plat.w).to_u64() << 2u64)
+    let wr = rw_core.rng_new(seed_u + 7u64)
+    let ink = rw_core.rgb(0.055, 0.068, 0.145)
+    let depth_col = rw_core.mix(top_col, ink, 0.15)
+    let unlit = rw_core.mix(depth_col, pal.sky, 0.10)
+    let glass = nuance(rw_core.rgb(0.18, 0.20, 0.34), pal, 0.06)
+    let amber = rw_core.rgb(1.0, 0.72, 0.41)
+    let cool = rw_core.rgb(0.62, 0.89, 1.0)
+    for rr in 0..rows {
+        for cc in 0..cols {
+            if rw_core.rng_f32(mut wr) < 0.65 {
+                let xw = if cols > 1u64 { pad + cc.to_f32() * step_x } else { (plat.w - w_w) * 0.5 }
+                let yw = body_top + pad + rr.to_f32() * (w_h + pad)
+                let on_roll = rw_core.rng_f32(mut wr) < 0.30
+                let _timer = rw_core.rng_range(mut wr, 0.4, 8.0)
+                let warmth = rw_core.rng_f32(mut wr)
+                let threshold = rw_core.rng_range(mut wr, 0.05, 0.95)
+                let wy = sy + yw - 64.0
+                if wy > 700.0 || wy + w_h * 0.58 < -20.0 { continue }
+                let wx = sx + xw + w_w * 0.25
+                if wx > 1000.0 || wx + w_w * 0.5 < -40.0 { continue }
+                let lit = pal.window >= threshold && (on_roll || rw_core.hash01(seed_u + rr * 131u64 + cc * 47u64 + 3u64) < 0.62)
+                let wc = rw_core.mix(amber, cool, rw_core.clamp01(1.0 - warmth))
+                prop_window(mut c, wx, wy, w_w * 0.5, w_h * 0.58, depth_col, glass, wc, pal.window, lit)
+                rw_render.rect(mut c, wx - 5.0, wy - 6.0, w_w * 0.5 + 10.0, 4.0, unlit)
+            }
+        }
+    }
+}

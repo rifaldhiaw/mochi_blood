@@ -1,0 +1,30 @@
+// owns: pure checks for core math: clamps, color packing, rect helpers, contrast
+// reads: rw_core.math
+// writes: nothing
+// invariants: pack() byte layout is 0xAARRGGBB
+namespace rw_core
+
+test "clamps and lerp behave at the edges" {
+    assert clamp01(-1.0) == 0.0 && clamp01(2.0) == 1.0 && clamp01(0.4) == 0.4
+    assert clampf(5.0, 0.0, 3.0) == 3.0 && clampf(-5.0, 0.0, 3.0) == 0.0
+    assert lerpf(0.0, 10.0, 0.25) == 2.5
+    assert signf(-3.0) == -1.0 && signf(0.0) == 0.0 && signf(3.0) == 1.0
+    assert smooth01(0.5) == 0.5 && smooth01(0.0) == 0.0 && smooth01(1.0) == 1.0
+}
+
+test "pack writes 0xAARRGGBB bytes" {
+    let c = rgba(1.0, 0.0, 0.5, 0.5)
+    let p = pack(c)
+    assert (p >> 24u32) == 128u32
+    assert ((p >> 16u32) & 255u32) == 255u32
+    assert ((p >> 8u32) & 255u32) == 0u32
+    assert (p & 255u32) == 128u32
+    assert pack(rgb(0.0, 0.0, 0.0)) == 4278190080u32
+}
+
+test "rect helpers and contrast" {
+    let r = rect(10.0, 20.0, 100.0, 50.0)
+    assert rect_contains(r, 10.0, 20.0) && rect_contains(r, 60.0, 45.0)
+    assert !rect_contains(r, 111.0, 45.0)
+    assert contrast_ratio(rgb(1.0, 1.0, 1.0), rgb(0.0, 0.0, 0.0)) > 20.0
+}

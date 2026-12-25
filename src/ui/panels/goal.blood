@@ -1,0 +1,87 @@
+// owns: home goal tray panel: three-tier milestone ladder with requirements, rewards and progress bars
+// reads: rw_content goals/strings, rw_ui theme/widgets
+// writes: CmdBuf and Regions passed `mut`
+// invariants: one row per tier in ladder order; plate region only (no clickable rows)
+namespace rw_ui
+
+priv fn goals_row_rect(tray: rw_core.Rect, row: u64) -> rw_core.Rect {
+    rw_core.rect(tray.x + 14.0, tray.y + 48.0 + row.to_f32() * 58.0, tray.w - 28.0, 52.0)
+}
+
+priv fn goal_home_mark(mut c: rw_render.CmdBuf, cx: f32, cy: f32, s: f32, col: rw_core.Color) {
+    rw_render.tri(mut c, cx - 8.0 * s, cy - 1.0 * s, cx + 8.0 * s, cy - 1.0 * s, cx, cy - 9.0 * s, col)
+    rw_render.round_rect(mut c, cx - 6.0 * s, cy - 1.0 * s, 12.0 * s, 8.0 * s, 1.6 * s, rw_core.with_a(col, col.a * 0.88))
+    rw_render.round_rect(mut c, cx - 1.8 * s, cy + 1.8 * s, 3.6 * s, 5.2 * s, 1.4 * s, rw_core.rgba(0.16, 0.12, 0.10, 0.80 * col.a))
+}
+
+pub fn draw_goal_tray(mut c: rw_render.CmdBuf, mut regions: Regions, tray: rw_core.Rect, t: Theme, kept: u32, book_count: u64, home_tier: u32, alpha: f32) {
+    let _ = regions_push(mut regions, .PanelPlate, .Noop, tray, false)
+    if alpha <= 0.001 { return }
+    rw_render.alpha_push(mut c, alpha)
+    panel_glass(mut c, tray, 26.0, t, 1.0)
+    let gold = t.gold
+    let ty = tray.y + 14.0
+    let cy = ty + 7.0
+    rw_render.glow(mut c, tray.x + 24.0, cy, 10.0, rw_core.with_a(gold, 0.28 * alpha))
+    goal_home_mark(mut c, tray.x + 24.0, cy, 1.0, rw_core.with_a(gold, 0.96 * alpha))
+    rw_render.text(mut c, tray.x + 42.0, ty, 12.2, 2u8, rw_core.with_a(t.ink, 0.96 * alpha), "Mochi's Home", 0u8)
+    let hname = rw_content.home_name(home_tier)
+    rw_render.text(mut c, tray.x + tray.w - 16.0, ty + 1.0, 10.0, 1u8, rw_core.with_a(gold, 0.92 * alpha), hname, 2u8)
+    let sub = "Home goals warm up Mochi's house - each one is one more keepsake closer."
+    let sub_w = text_width(sub, 1.0, 1u8)
+    let sub_size = rw_core.minf(9.0, (tray.w - 32.0) / sub_w)
+    rw_render.text(mut c, tray.x + 16.0, tray.y + 34.0, sub_size, 1u8, rw_core.with_a(t.ink_dim, 0.72 * alpha), sub, 0u8)
+    for i in 0..3u64 {
+        let tier = i.to_u32() + 1u32
+        let row = goals_row_rect(tray, i)
+        let done = home_tier >= tier
+        let active = !done && tier == home_tier + 1u32
+        let rcy = row.y + row.h * 0.5
+        let row_a = if active { 1.0 } else if done { 0.86 } else { 0.58 }
+        rw_render.round_rect(mut c, row.x, row.y, row.w, row.h, 12.0, rw_core.with_a(track_col(t), track_alpha(t) * 0.45 * alpha * row_a))
+        if active {
+            rw_render.round_stroke(mut c, row.x + 0.8, row.y + 0.8, row.w - 1.6, row.h - 1.6, 11.0, 1.4, rw_core.with_a(gold, 0.52 * alpha))
+        }
+        let bx = row.x + 24.0
+        if done {
+            rw_render.circle(mut c, bx, rcy, 11.0, rw_core.with_a(gold, 0.92 * alpha))
+            rw_render.line(mut c, bx - 4.4, rcy, bx - 1.2, rcy + 3.2, 1.8, rw_core.rgba(0.23, 0.16, 0.10, 0.95 * alpha))
+            rw_render.line(mut c, bx - 1.2, rcy + 3.2, bx + 4.6, rcy - 3.4, 1.8, rw_core.rgba(0.23, 0.16, 0.10, 0.95 * alpha))
+        } else {
+            rw_render.ring(mut c, bx, rcy, 10.0, 1.5, rw_core.with_a(t.ink, 0.32 * alpha * row_a))
+            text_num(mut c, bx, rcy - 4.8, 9.6, 2u8, rw_core.with_a(t.ink, 0.62 * alpha * row_a), tier.to_u64(), 1u8)
+        }
+        let tcol = if done { gold } else { t.ink }
+        let ta = if active { 0.96 } else { 0.72 }
+        let gtitle = rw_content.goal_title(tier)
+        let tw = text_width(gtitle, 1.0, 2u8)
+        let tsize = rw_core.minf(10.6, (row.w - 92.0) / tw)
+        rw_render.text(mut c, row.x + 46.0, row.y + 9.0, tsize, 2u8, rw_core.with_a(tcol, ta * alpha * row_a), gtitle, 0u8)
+        let greward = rw_content.goal_reward(tier)
+        let rw_w = text_width(greward, 1.0, 1u8)
+        let rsize = rw_core.minf(8.4, (row.w - 58.0) / rw_w)
+        rw_render.text(mut c, row.x + 46.0, row.y + 26.0, rsize, 1u8, rw_core.with_a(t.ink_dim, 0.76 * alpha * row_a), greward, 0u8)
+        let target = rw_content.goal_target(tier)
+        let prog = rw_content.progress(tier, kept, book_count)
+        let frac = if target > 0u64 { prog.to_f32() / target.to_f32() } else { 0.0 }
+        if done {
+            rw_render.text(mut c, row.x + row.w - 12.0, row.y + 9.0, 9.0, 1u8, rw_core.with_a(gold, 0.86 * alpha * row_a), "Done", 2u8)
+        } else {
+            let ps: f32 = 9.0
+            let pw = num_width(prog, ps) + 2.0 + num_width(target, ps)
+            let pxc = row.x + row.w - 12.0 - pw
+            let pcol = rw_core.with_a(gold, 0.86 * alpha * row_a)
+            text_num(mut c, pxc, row.y + 9.0, ps, 1u8, pcol, prog, 0u8)
+            rw_render.text(mut c, pxc + num_width(prog, ps) + 1.0, row.y + 9.0, ps, 1u8, pcol, "/", 0u8)
+            text_num(mut c, pxc + num_width(prog, ps) + 4.0, row.y + 9.0, ps, 1u8, pcol, target, 0u8)
+            bar(mut c, row.x + 46.0, row.y + row.h - 10.0, row.w - 112.0, 3.6, frac,
+                rw_core.with_a(track_col(t), track_alpha(t) * alpha * row_a),
+                rw_core.with_a(gold, 0.84 * alpha * row_a))
+        }
+    }
+    let foot = "Keep wishes and fill the keepsake book to unlock every upgrade."
+    let fw = text_width(foot, 1.0, 1u8)
+    let foot_size = rw_core.minf(8.8, (tray.w - 24.0) / fw)
+    rw_render.text(mut c, tray.x + tray.w * 0.5, tray.y + 228.0, foot_size, 1u8, rw_core.with_a(t.ink_dim, 0.68 * alpha), foot, 1u8)
+    rw_render.alpha_pop(mut c)
+}

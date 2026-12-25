@@ -1,0 +1,414 @@
+// owns: Mochi's FSM: drives->decision->state transitions, gap crossing/pounce/explore/play/seek/sleep, the frame-ordered update pipeline
+// reads: Pet, Player, rw_world.World, Items, PetSense
+// writes: Pet state/intent/mood; Player look/facing via gaze; returns PetOut (cues + cuddled flag)
+// invariants: FSM never writes gaze; gaze never writes intent/state; landing counts only inside the target roof span
+namespace rw_pet
+
+const ACTION_BONUS: f32 = 0.3
+const DECISION_MIN: f32 = 1.2
+const DECISION_JITTER: f32 = 2.5
+const WANDER_DECISION_MIN: f32 = 2.0
+const WANDER_DECISION_JITTER: f32 = 3.0
+const WANDER_SPEED_MIN: f32 = 0.32
+const WANDER_SPEED_JITTER: f32 = 0.22
+const WANDER_KEEP_DIR_CHANCE: f32 = 0.8
+
+@derive(Copy)
+pub struct PetOut {
+    cues: rw_content.CueList
+    cuddled: bool
+}
+
+priv fn distance_to_edge(p: rw_player.Player, world: rw_world.World, dir: f32) -> f32 {
+    let floor = rw_world.support_below(world, p.x, p.y + rw_player.HITBOX_HALF, 3.0)
+    if !floor.valid { return 0.0 }
+    if dir > 0.0 { floor.x + floor.w - p.x } else { p.x - floor.x }
+}
+
+priv fn approach(mut pet: Pet, p: rw_player.Player, world: rw_world.World, dx: f32, pace: f32, mut cues: rw_content.CueList) {
+    let dir = rw_core.signf(dx)
+    let distance = rw_core.absf(dx)
+    let edge = distance_to_edge(p, world, dir)
+    if p.on_ground && edge < 52.0 && distance > edge {
+        let exploring = pet.state == .Explore
+        transition_gap(mut pet, dir)
+        pet.explore_after_jump = exploring
+    } else {
+        pet.intent_dir = dir * rw_core.minf(pace, distance / 55.0)
+    }
+    let _ = cues
+}
+
+priv fn play_target(items: rw_content.Items, px: f32, py: f32) -> rw_content.Spot {
+    let toy = nearest_toy(items, px, py)
+    if toy.valid {
+        toy
+    } else {
+        let pile = rw_content.nearest_pile(items, px, py)
+        if pile.0 {
+            rw_content.Spot { valid: true, kind: .Toy, x: pile.1, y: pile.2, plat_x: 0.0, plat_y: 0.0, plat_w: 0.0, id: 0u64 }
+        } else {
+            rw_content.spot_none()
+        }
+    }
+}
+
+priv fn current_action(pet: Pet) -> PetAction {
+    if pet.state == .Wander || pet.state == .JumpAcross { .Wander }
+    else if pet.state == .Explore { .Explore }
+    else if pet.state == .SeekFood { .Food }
+    else if pet.state == .Pounce { .Pounce }
+    else if pet.state == .SeekComfort { .Shelter }
+    else if pet.state == .Sleep { .Sleep }
+    else if pet.state == .Play { .Play }
+    else { .Idle }
+}
+
+priv fn can_be_interrupted(pet: Pet, p: rw_player.Player, sense: PetSense) -> bool {
+    if pet.state == .Gap || pet.state == .JumpAcross || pet.state == .Pounce || pet.state == .Shocked {
+        false
+    } else if pet.state == .Sleep {
+        if is_at_nest(sense, p) {
+            need_value(pet, .Energy) >= SLEEP_WAKE_ENERGY
+        } else {
+            true
+        }
+    } else {
+        true
+    }
+}
+
+priv fn score_action(d: Drives, cur: PetAction, act: PetAction, base: f32) -> f32 {
+    base + (if cur == act { ACTION_BONUS } else { 0.0 })
+}
+
+priv fn pick_action(d: Drives, cur: PetAction) -> PetAction {
+    let mut_best = PetAction.Idle
+    let mut_max: f32 = -1.0
+    let s0 = score_action(d, cur, .Idle, d.idle)
+    if s0 > mut_max { mut_max = s0; mut_best = .Idle }
+    let s1 = score_action(d, cur, .Wander, d.explore)
+    if s1 > mut_max { mut_max = s1; mut_best = .Wander }
+    let s2 = score_action(d, cur, .Food, d.eat)
+    if s2 > mut_max { mut_max = s2; mut_best = .Food }
+    let s3 = score_action(d, cur, .Shelter, d.rest)
+    if s3 > mut_max { mut_max = s3; mut_best = .Shelter }
+    let s4 = score_action(d, cur, .Sleep, d.sleep)
+    if s4 > mut_max { mut_max = s4; mut_best = .Sleep }
+    let s5 = score_action(d, cur, .Pounce, d.pounce)
+    if s5 > mut_max { mut_max = s5; mut_best = .Pounce }
+    let s6 = score_action(d, cur, .Play, d.play)
+    if s6 > mut_max { mut_max = s6; mut_best = .Play }
+    mut_best
+}
+
+priv fn decide_wander(mut pet: Pet, r_in: rw_core.Rng, sense: PetSense, cur_act: PetAction) -> rw_core.Rng {
+    let r = r_in
+    let curious = need_value(pet, .Boredom) > EXPLORE_MIN_BOREDOM || sense.has_friend || cur_act == .Explore
+    if sense.has_explore && pet.call_timer <= 0.0 && pet.visit_cool <= 0.0 && curious {
+        pet.decision_counter = WANDER_DECISION_MIN + rw_core.rng_range(mut r, 0.0, WANDER_DECISION_JITTER)
+        if cur_act != .Explore {
+            pet.target_x = sense.explore_x
+            pet.target_y = sense.explore_y
+            transition_explore(mut pet)
+        }
+        return r
+    }
+    let move_dir = if pet.last_wander_dir != 0.0 && rw_core.rng_f32(mut r) < WANDER_KEEP_DIR_CHANCE {
+        pet.last_wander_dir
+    } else if rw_core.rng_bool(mut r) {
+        1.0
+    } else {
+        -1.0
+    }
+    pet.last_wander_dir = move_dir
+    let speed_mult = (WANDER_SPEED_MIN + rw_core.rng_range(mut r, 0.0, WANDER_SPEED_JITTER)) * energy_factor(pet)
+    pet.decision_counter = WANDER_DECISION_MIN + rw_core.rng_range(mut r, 0.0, WANDER_DECISION_JITTER)
+    if cur_act != .Wander { transition_wander(mut pet, move_dir, speed_mult) }
+    r
+}
+
+priv fn make_decision(mut pet: Pet, p: rw_player.Player, world: rw_world.World, items: rw_content.Items, sense: PetSense, mut cues: rw_content.CueList) {
+    let cur_act = current_action(pet)
+    let d = compute_drives(mut pet, p, world, items, sense)
+    let mut_r = pet.rng
+    let best = pick_action(d, cur_act)
+    pet.decision_counter = DECISION_MIN + rw_core.rng_range(mut mut_r, 0.0, DECISION_JITTER)
+    if best == .Wander {
+        let next_r = decide_wander(mut pet, mut_r, sense, cur_act)
+        pet.rng = next_r
+    } else if best == .Pounce {
+        let dir = if rw_core.rng_bool(mut mut_r) { 1.0 } else { -1.0 }
+        pet.rng = mut_r
+        if distance_to_edge(p, world, dir) > 130.0 {
+            transition_pounce(mut pet, p.x + dir * 85.0, p.y, mut cues)
+        } else {
+            pause_here(mut pet)
+        }
+    } else if best == .Food {
+        pet.rng = mut_r
+        if cur_act != .Food { transition_seek_food(mut pet, mut cues) }
+    } else if best == .Play {
+        pet.rng = mut_r
+        if cur_act != .Play { transition_play(mut pet, mut cues) }
+    } else if best == .Shelter {
+        pet.rng = mut_r
+        if cur_act != .Shelter { transition_seek_comfort(mut pet, mut cues) }
+    } else if best == .Sleep {
+        pet.rng = mut_r
+        if is_at_nest(sense, p) {
+            if cur_act != .Sleep { transition_sleep(mut pet, mut cues) }
+        } else if cur_act != .Shelter {
+            transition_seek_comfort(mut pet, mut cues)
+        }
+    } else {
+        pet.rng = mut_r
+        if cur_act != .Idle { transition_idle(mut pet) }
+    }
+}
+
+priv fn update_crossing(mut pet: Pet, p: rw_player.Player, world: rw_world.World, sense: PetSense, dt: f32) {
+    pet.state_timer += dt
+    let dir = pet.state_dir
+    if pet.state == .Gap {
+        if pet.state_timer < pet.state_wait { return }
+        let t = rw_world.next_in_dir(world, p.x, p.y, dir, 185.0, 130.0)
+        if !t.valid || !p.on_ground || t.w < 60.0 || sense.prefer_stay || pet.call_timer > 0.0 {
+            pause_here(mut pet)
+            pet.visit_cool = roll_wait(mut pet, 4.2, 7.2)
+            return
+        }
+        let lip = if dir > 0.0 { t.x } else { t.x + t.w }
+        let rise = p.y + rw_player.HITBOX_HALF - t.y
+        let span = rw_core.absf(lip - p.x)
+        if rise > 90.0 || (rise > 45.0 && span > 125.0) {
+            pause_here(mut pet)
+            pet.visit_cool = roll_wait(mut pet, 4.2, 7.2)
+            return
+        }
+        state_base(mut pet, .JumpAcross)
+        pet.target_px = t.x
+        pet.target_py = t.y
+        pet.target_pw = t.w
+        pet.intent_jump_pressed = true
+        pet.intent_has_custom = true
+        pet.intent_custom_jump = if span > 135.0 { -565.0 } else if rise > 37.0 || span > 95.0 { -485.0 } else { -385.0 }
+    } else if p.on_ground || pet.state_timer > 1.8 {
+        let landed = p.on_ground && p.x >= pet.target_px && p.x <= pet.target_px + pet.target_pw
+        if landed { pet.last_wander_dir = dir }
+        if landed && pet.explore_after_jump && sense.has_explore && pet.call_timer <= 0.0 {
+            transition_explore(mut pet)
+            pet.decision_counter = 2.0
+        } else {
+            pause_here(mut pet)
+        }
+        return
+    } else {
+        pet.intent_jump_pressed = false
+    }
+    let inset = rw_core.minf(48.0, pet.target_pw * 0.5)
+    let landing = if dir > 0.0 { pet.target_px + inset } else { pet.target_px + pet.target_pw - inset }
+    pet.intent_jump_held = true
+    pet.intent_dir = rw_core.clampf((landing - p.x) / 56.0, -1.0, 1.0)
+}
+
+priv fn update_wander(mut pet: Pet, p: rw_player.Player, dt: f32, world: rw_world.World) {
+    pet.state_timer += dt
+    let dir = rw_core.signf(pet.move_dir)
+    let edge = distance_to_edge(p, world, dir)
+    if p.on_ground && edge < 52.0 {
+        transition_gap(mut pet, dir)
+    } else if p.on_ground && pet.state_timer > pet.state_wait {
+        pause_here(mut pet)
+    } else {
+        pet.intent_dir = dir * pet.speed_mult
+        pet.hop_timer -= dt
+        pet.intent_jump_pressed = false
+        if p.on_ground && pet.is_playful && pet.hop_timer <= 0.0 && edge > 145.0 {
+            pet.is_playful = false
+            pet.intent_jump_pressed = true
+            pet.intent_jump_held = true
+            pet.intent_custom_jump = -205.0
+            pet.intent_has_custom = true
+        }
+    }
+}
+
+priv fn update_explore(mut pet: Pet, p: rw_player.Player, world: rw_world.World, sense: PetSense, mut cues: rw_content.CueList) {
+    let dx = pet.target_x - p.x
+    if !sense.has_explore || rw_core.absf(dx) < EXPLORE_ARRIVE_DIST {
+        pause_here(mut pet)
+    } else {
+        let pace = 0.32 + need_value(pet, .Energy) * 0.26
+        approach(mut pet, p, world, dx, pace, mut cues)
+    }
+}
+
+priv fn update_pounce(mut pet: Pet, p: rw_player.Player, dt: f32, world: rw_world.World) {
+    pet.state_timer += dt
+    if pet.state_stage == 0u32 {
+        pet.intent_dir = 0.0
+        if pet.state_timer > pet.state_wait {
+            pet.state_stage = 1u32
+            pet.state_timer = 0.0
+        }
+    } else if pet.state_stage == 1u32 {
+        let dx = pet.target_x - p.x
+        let dir = rw_core.signf(dx)
+        if distance_to_edge(p, world, dir) < rw_core.absf(dx) + 20.0 {
+            pause_here(mut pet)
+            return
+        }
+        pet.intent_dir = dir
+        pet.intent_jump_pressed = true
+        pet.intent_jump_held = true
+        pet.intent_custom_jump = -290.0
+        pet.intent_has_custom = true
+        pet.state_stage = 2u32
+        pet.state_timer = 0.0
+    } else if pet.state_stage == 2u32 {
+        pet.intent_jump_pressed = false
+        let dx = pet.target_x - p.x
+        pet.intent_dir = rw_core.clampf(dx / 48.0, -0.9, 0.9)
+        if pet.state_timer > 0.2 && p.on_ground {
+            pet.state_stage = 3u32
+            pet.state_timer = 0.0
+        }
+    } else {
+        pet.intent_dir = 0.0
+        if pet.state_timer > 0.3 { transition_idle(mut pet) }
+    }
+}
+
+priv fn update_seek_food(mut pet: Pet, p: rw_player.Player, dt: f32, world: rw_world.World, items: rw_content.Items, mut cues: rw_content.CueList) {
+    let food = nearest_food(items, p.x, p.y)
+    if !food.valid {
+        pause_here(mut pet)
+        return
+    }
+    let dx = food.x - p.x
+    let dist = rw_core.absf(dx)
+    pet.state_timer += dt
+    if pet.state_timer > pet.state_wait || (dist < 12.0 && food.y < p.y - 40.0) {
+        pause_here(mut pet)
+        pet.visit_cool = roll_wait(mut pet, 4.2, 7.2)
+    } else {
+        approach(mut pet, p, world, dx, 0.42 + need_value(pet, .Energy) * 0.25, mut cues)
+    }
+}
+
+priv fn update_seek_comfort(mut pet: Pet, p: rw_player.Player, world: rw_world.World, sense: PetSense, mut cues: rw_content.CueList) {
+    let comfort = rest_target(sense)
+    if !comfort.valid {
+        transition_idle(mut pet)
+        return
+    }
+    let dx = comfort.x - p.x
+    if rw_core.absf(dx) > 15.0 {
+        approach(mut pet, p, world, dx, home_pace(pet), mut cues)
+        return
+    }
+    pet.intent_dir = 0.0
+    if is_at_nest(sense, p) && (sense.prefer_rest || need_value(pet, .Energy) < 0.8) {
+        transition_sleep(mut pet, mut cues)
+    } else {
+        pause_here(mut pet)
+    }
+}
+
+priv fn update_play(mut pet: Pet, p: rw_player.Player, dt: f32, world: rw_world.World, items: rw_content.Items, mut cues: rw_content.CueList) {
+    pet.play_timer -= dt
+    if pet.play_timer <= 0.0 {
+        transition_idle(mut pet)
+        return
+    }
+    let toy = play_target(items, p.x, p.y)
+    if !toy.valid {
+        transition_idle(mut pet)
+        return
+    }
+    let dx = toy.x - p.x
+    let dist = rw_core.absf(dx)
+    if dist < 95.0 && dist > 45.0 && p.on_ground && distance_to_edge(p, world, rw_core.signf(dx)) > 130.0 && rw_core.rng_f32(mut pet.rng_state) < dt * 0.9 {
+        transition_pounce(mut pet, toy.x, toy.y, mut cues)
+    } else if dist > 16.0 {
+        approach(mut pet, p, world, dx, 0.72, mut cues)
+    } else {
+        pet.intent_dir = 0.0
+    }
+}
+
+priv fn update_state(mut pet: Pet, p: rw_player.Player, dt: f32, world: rw_world.World, items: rw_content.Items, sense: PetSense, mut cues: rw_content.CueList) {
+    match pet.state {
+        .Idle => { pet.intent_dir = 0.0 }
+        .Wander => update_wander(mut pet, p, dt, world)
+        .Explore => update_explore(mut pet, p, world, sense, mut cues)
+        .Gap | .JumpAcross => update_crossing(mut pet, p, world, sense, dt)
+        .Pounce => update_pounce(mut pet, p, dt, world)
+        .SeekFood => update_seek_food(mut pet, p, dt, world, items, mut cues)
+        .SeekComfort => update_seek_comfort(mut pet, p, world, sense, mut cues)
+        .Sleep => { pet.intent_dir = 0.0 }
+        .Play => update_play(mut pet, p, dt, world, items, mut cues)
+        .Shocked => reset_intent(mut pet)
+    }
+}
+
+priv fn update_mood_timers(mut pet: Pet, p: rw_player.Player, dt: f32) {
+    if pet.smile_timer > 0.0 {
+        pet.smile_timer -= dt
+        if pet.smile_timer <= 0.0 { pet.is_smiling = false }
+    }
+    if pet.bad_mood_timer > 0.0 {
+        pet.bad_mood_timer -= dt
+        if pet.bad_mood_timer <= 0.0 { pet.bad_mood = false }
+    }
+    if pet.shocked_timer > 0.0 {
+        pet.shocked_timer -= dt
+        if pet.shocked_timer <= 0.0 { pet.is_shocked = false }
+    }
+    if pet.bad_mood {
+        let rate = if p.on_ground && rw_core.absf(p.vx) < 20.0 { 0.45 } else { 0.22 }
+        pet.bad_mood_intensity = rw_core.clampf(pet.bad_mood_intensity + dt * rate, 0.0, 1.0)
+    } else {
+        pet.bad_mood_intensity = rw_core.clampf(pet.bad_mood_intensity - dt * 2.0, 0.0, 1.0)
+    }
+}
+
+pub fn update_pet(mut pet: Pet, mut p: rw_player.Player, steer: bool, dt: f32, world: rw_world.World, items: rw_content.Items, sense: PetSense) -> PetOut {
+    let out = PetOut { cues: rw_content.cues_empty(), cuddled: false }
+    out.cuddled = process_signals(mut pet, p, mut out.cues)
+    pet.call_timer = rw_core.maxf(0.0, pet.call_timer - dt)
+    pet.visit_cool = rw_core.maxf(0.0, pet.visit_cool - dt)
+    pet.play_cool = rw_core.maxf(0.0, pet.play_cool - dt)
+    let autonomous = update_lead(mut pet, p, steer, dt, mut out.cues)
+    update_mood_timers(mut pet, p, dt)
+    update_place(mut pet, p, dt)
+    let was_asleep = pet.state == .Sleep
+    if autonomous {
+        pet.decision_counter -= dt
+        let quiet = sense.prefer_stay || pet.call_timer > 0.0
+        if quiet && p.on_ground && pet.state != .Sleep && pet.state != .Idle && pet.state != .Shocked {
+            transition_idle(mut pet)
+        }
+        let crossing = pet.state == .Gap || pet.state == .JumpAcross
+        if sense.prefer_rest && !crossing && p.on_ground && pet.state != .Sleep && pet.state != .SeekComfort && pet.state != .Shocked && !quiet {
+            if is_at_nest(sense, p) {
+                transition_sleep(mut pet, mut out.cues)
+            } else if rest_target(sense).valid && pet.visit_cool <= 0.0 {
+                transition_seek_comfort(mut pet, mut out.cues)
+            }
+        } else if !quiet && !sense.prefer_rest && can_be_interrupted(pet, p, sense) && pet.decision_counter <= 0.0 {
+            make_decision(mut pet, p, world, items, sense, mut out.cues)
+        }
+        update_state(mut pet, p, dt, world, items, sense, mut out.cues)
+        if was_asleep && pet.state != .Sleep {
+            rw_content.cue_push(mut out.cues, .PetMrrp)
+        }
+    }
+    update_comfort(mut pet, p, dt, world, items, mut out.cues)
+    update_needs(mut pet, p, dt, world, items, sense)
+    update_gaze(mut pet, mut p, dt, items, sense, mut out.cues)
+    let target = compute_mood_params(pet, sense.idle_time)
+    pet.mood = ease_mood(pet.mood, target, dt)
+    out
+}

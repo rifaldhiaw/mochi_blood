@@ -1,0 +1,20 @@
+// owns: checks for host device state (view rect, touch, motion, local time clamps)
+// reads: rw_host (device)
+// writes: nothing
+// invariants: invalid view sizes are ignored; local time clamps to 0..1
+namespace rw_host
+
+test "device keeps the last valid view and clamps local time" {
+    let d = device_new()
+    assert d.view_w == 960.0 && d.view_h == 600.0 && !d.touch_mode
+    device_set_view(mut d, -20.0, -10.0, 480.0, 700.0, true)
+    assert d.touch_mode && d.view_x == -20.0 && d.view_w == 480.0 && d.view_h == 700.0
+    device_set_view(mut d, 0.0, 0.0, 0.0, 10.0, false)
+    assert d.view_w == 480.0 && !d.touch_mode
+    device_set_motion(mut d, true)
+    assert d.reduced_motion
+    device_set_local_time(mut d, 1.5)
+    assert d.local_progress == 1.0
+    device_set_local_time(mut d, -0.2)
+    assert d.local_progress == 0.0
+}

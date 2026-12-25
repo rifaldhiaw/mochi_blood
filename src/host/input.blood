@@ -1,0 +1,456 @@
+// owns: keyboard/touch/pointer input: key bindings table, input event queue, UI region resolution, touch joystick, focus keys -> InputFrame
+// reads: rw_ui (regions, actions, focus), rw_host.Device (view rect, touch mode)
+// writes: InputState and UiState.focus passed `mut`; returns a Copy InputFrame for the app step
+// invariants: InputFrame is a pure value; no domain rules live here; new panels need no input changes (regions carry actions)
+namespace rw_host
+
+@derive(Copy, Eq)
+pub enum Key {
+    Left, Right, Jump, Call, Watch, Intent, Sound, Back, Debug, Hints, Restart,
+    TimeMorning, TimeNoon, TimeAfternoon, TimeEvening, TimeNight,
+    CycleSpeed, BiomeNext, BiomePrev, Hud, Tab, Enter,
+}
+
+pub const KEY_COUNT: u64 = 22u64
+
+pub fn key_index(k: Key) -> u64 {
+    match k {
+        .Left => 0u64
+        .Right => 1u64
+        .Jump => 2u64
+        .Call => 3u64
+        .Watch => 4u64
+        .Intent => 5u64
+        .Sound => 6u64
+        .Back => 7u64
+        .Debug => 8u64
+        .Hints => 9u64
+        .Restart => 10u64
+        .TimeMorning => 11u64
+        .TimeNoon => 12u64
+        .TimeAfternoon => 13u64
+        .TimeEvening => 14u64
+        .TimeNight => 15u64
+        .CycleSpeed => 16u64
+        .BiomeNext => 17u64
+        .BiomePrev => 18u64
+        .Hud => 19u64
+        .Tab => 20u64
+        .Enter => 21u64
+    }
+}
+
+pub struct KeyBinding {
+    key: Key
+    code: u32
+    dom: str
+}
+
+pub const KEY_BIND_COUNT: u64 = 32u64
+
+// Single source of truth for keyboard bindings: Blood resolves input codes from this table
+// and tools/gen_protocol.blood emits web KEYCODES from the same rows.
+pub const KEY_BINDINGS: [KeyBinding; 32] = [
+    KeyBinding { key: .Left, code: 65u32, dom: "KeyA" },
+    KeyBinding { key: .Left, code: 1001u32, dom: "ArrowLeft" },
+    KeyBinding { key: .Right, code: 68u32, dom: "KeyD" },
+    KeyBinding { key: .Right, code: 1003u32, dom: "ArrowRight" },
+    KeyBinding { key: .Jump, code: 32u32, dom: "Space" },
+    KeyBinding { key: .Jump, code: 87u32, dom: "KeyW" },
+    KeyBinding { key: .Jump, code: 1002u32, dom: "ArrowUp" },
+    KeyBinding { key: .Call, code: 67u32, dom: "KeyC" },
+    KeyBinding { key: .Watch, code: 86u32, dom: "KeyV" },
+    KeyBinding { key: .Intent, code: 88u32, dom: "KeyX" },
+    KeyBinding { key: .Sound, code: 77u32, dom: "KeyM" },
+    KeyBinding { key: .Back, code: 27u32, dom: "Escape" },
+    KeyBinding { key: .Debug, code: 192u32, dom: "Backquote" },
+    KeyBinding { key: .Debug, code: 112u32, dom: "F1" },
+    KeyBinding { key: .Hints, code: 75u32, dom: "KeyK" },
+    KeyBinding { key: .Restart, code: 82u32, dom: "KeyR" },
+    KeyBinding { key: .TimeMorning, code: 49u32, dom: "Digit1" },
+    KeyBinding { key: .TimeMorning, code: 97u32, dom: "Numpad1" },
+    KeyBinding { key: .TimeNoon, code: 50u32, dom: "Digit2" },
+    KeyBinding { key: .TimeNoon, code: 98u32, dom: "Numpad2" },
+    KeyBinding { key: .TimeAfternoon, code: 51u32, dom: "Digit3" },
+    KeyBinding { key: .TimeAfternoon, code: 99u32, dom: "Numpad3" },
+    KeyBinding { key: .TimeEvening, code: 52u32, dom: "Digit4" },
+    KeyBinding { key: .TimeEvening, code: 100u32, dom: "Numpad4" },
+    KeyBinding { key: .TimeNight, code: 53u32, dom: "Digit5" },
+    KeyBinding { key: .TimeNight, code: 101u32, dom: "Numpad5" },
+    KeyBinding { key: .CycleSpeed, code: 84u32, dom: "KeyT" },
+    KeyBinding { key: .BiomeNext, code: 66u32, dom: "KeyB" },
+    KeyBinding { key: .BiomePrev, code: 78u32, dom: "KeyN" },
+    KeyBinding { key: .Hud, code: 72u32, dom: "KeyH" },
+    KeyBinding { key: .Tab, code: 9u32, dom: "Tab" },
+    KeyBinding { key: .Enter, code: 13u32, dom: "Enter" },
+]
+
+pub fn key_from_code(code: u32) -> Option<Key> {
+    for i in 0..KEY_BIND_COUNT {
+        if KEY_BINDINGS[i].code == code { return .Some(KEY_BINDINGS[i].key) }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+pub enum InputKind { KeyDown, KeyUp, PointerDown, PointerMove, PointerUp, SetMotion, SetLocalTime, FocusLost }
+
+pub fn input_kind_code(k: InputKind) -> u32 {
+    match k {
+        .KeyDown => 1u32
+        .KeyUp => 2u32
+        .PointerDown => 3u32
+        .PointerMove => 4u32
+        .PointerUp => 5u32
+        .SetMotion => 6u32
+        .SetLocalTime => 7u32
+        .FocusLost => 8u32
+    }
+}
+
+pub const ALL_INPUT_KINDS: [InputKind; 8] = [
+    .KeyDown, .KeyUp, .PointerDown, .PointerMove, .PointerUp, .SetMotion, .SetLocalTime, .FocusLost,
+]
+
+pub fn input_kind_name(k: InputKind) -> str {
+    match k {
+        .KeyDown => "keyDown"
+        .KeyUp => "keyUp"
+        .PointerDown => "pointerDown"
+        .PointerMove => "pointerMove"
+        .PointerUp => "pointerUp"
+        .SetMotion => "setMotion"
+        .SetLocalTime => "setLocalTime"
+        .FocusLost => "focusLost"
+    }
+}
+
+pub fn input_kind_from_code(c: u32) -> Option<InputKind> {
+    if c == 1u32 { .Some(.KeyDown) }
+    else if c == 2u32 { .Some(.KeyUp) }
+    else if c == 3u32 { .Some(.PointerDown) }
+    else if c == 4u32 { .Some(.PointerMove) }
+    else if c == 5u32 { .Some(.PointerUp) }
+    else if c == 6u32 { .Some(.SetMotion) }
+    else if c == 7u32 { .Some(.SetLocalTime) }
+    else if c == 8u32 { .Some(.FocusLost) }
+    else { .None }
+}
+
+@derive(Copy)
+pub struct InputEvent {
+    kind: InputKind
+    a: u32
+    b: u32
+    x: f32
+    y: f32
+}
+
+pub const INPUT_CAP: u64 = 64u64
+pub const JOY_MAX: f32 = 70.0
+const JOY_DEAD: f32 = 12.0
+
+pub struct InputState {
+    events: [InputEvent; 64]
+    n: u64
+    held: [bool; 22]
+    edges: [bool; 22]
+    joy_active: bool
+    joy_id: u32
+    joy_ox: f32
+    joy_oy: f32
+    joy_kx: f32
+    joy_ky: f32
+    jump_active: bool
+    jump_id: u32
+    touch_jump_edge: bool
+    drag_active: bool
+    drag_pointer: u32
+    drag_region: u64
+    pointer_x: f32
+    pointer_y: f32
+}
+
+pub fn input_new() -> InputState {
+    let e = InputEvent { kind: .KeyDown, a: 0u32, b: 0u32, x: 0.0, y: 0.0 }
+    InputState {
+        events: [e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e]
+        n: 0u64
+        held: [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+        edges: [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+        joy_active: false
+        joy_id: 0u32
+        joy_ox: 0.0
+        joy_oy: 0.0
+        joy_kx: 0.0
+        joy_ky: 0.0
+        jump_active: false
+        jump_id: 0u32
+        touch_jump_edge: false
+        drag_active: false
+        drag_pointer: 0u32
+        drag_region: 999999u64
+        pointer_x: 0.0
+        pointer_y: 0.0
+    }
+}
+
+pub fn input_push(mut inp: InputState, kind: InputKind, a: u32, b: u32, x: f32, y: f32) -> bool {
+    if inp.n >= INPUT_CAP { return false }
+    inp.events[inp.n] = InputEvent { kind, a, b, x, y }
+    inp.n += 1u64
+    true
+}
+
+@derive(Copy)
+pub struct InputFrame {
+    move_dir: f32
+    jump_pressed: bool
+    jump_held: bool
+    steer_active: bool
+    key_call: bool
+    key_watch: bool
+    key_intent: bool
+    key_sound: bool
+    key_back: bool
+    key_debug: bool
+    key_hints: bool
+    key_restart: bool
+    time_jump: Option<rw_content.Period>
+    key_cycle_speed: bool
+    key_biome_next: bool
+    key_biome_prev: bool
+    key_hud: bool
+    any_key: bool
+    actions: [rw_ui.UiAction; 6]
+    action_n: u64
+    tap_valid: bool
+    tap_x: f32
+    tap_y: f32
+    local_time: Option<f32>
+}
+
+pub fn input_frame_empty() -> InputFrame {
+    InputFrame {
+        move_dir: 0.0
+        jump_pressed: false
+        jump_held: false
+        steer_active: false
+        key_call: false
+        key_watch: false
+        key_intent: false
+        key_sound: false
+        key_back: false
+        key_debug: false
+        key_hints: false
+        key_restart: false
+        time_jump: .None
+        key_cycle_speed: false
+        key_biome_next: false
+        key_biome_prev: false
+        key_hud: false
+        any_key: false
+        actions: [.Noop, .Noop, .Noop, .Noop, .Noop, .Noop]
+        action_n: 0u64
+        tap_valid: false
+        tap_x: 0.0
+        tap_y: 0.0
+        local_time: .None
+    }
+}
+
+priv fn frame_action(mut f: InputFrame, a: rw_ui.UiAction) {
+    if f.action_n < 6u64 {
+        f.actions[f.action_n] = a
+        f.action_n += 1u64
+    }
+}
+
+priv fn slider_frac(rect: rw_core.Rect, x: f32) -> f32 {
+    if rect.w <= 0.001 { 0.0 } else { rw_core.clamp01((x - rect.x) / rect.w) }
+}
+
+priv fn handle_key(mut inp: InputState, code: u32, down: bool) {
+    if key_from_code(code) is .Some(k) {
+        let idx = key_index(k)
+        if idx < KEY_COUNT {
+            if down {
+                if !inp.held[idx] { inp.edges[idx] = true }
+                inp.held[idx] = true
+            } else {
+                inp.held[idx] = false
+            }
+        }
+    }
+}
+
+priv fn pointer_down(mut inp: InputState, mut ui: rw_ui.UiState, e: InputEvent, mut f: InputFrame, placing: bool, touch: bool, mid: f32) {
+    inp.pointer_x = e.x
+    inp.pointer_y = e.y
+    let hit = rw_ui.regions_hit(ui.regions, e.x, e.y)
+    if hit < rw_ui.REGION_CAP {
+        let reg = ui.regions.list[hit]
+        if reg.slider is .Some(ch) {
+            inp.drag_active = true
+            inp.drag_pointer = e.a
+            inp.drag_region = hit
+            frame_action(mut f, .SetVolume(ch, slider_frac(reg.rect, e.x)))
+        } else if !(reg.action is .Noop) {
+            frame_action(mut f, reg.action)
+        }
+        return
+    }
+    let panel_open = rw_ui.ui_active_panel(ui) != rw_ui.Panel.None || ui.panel != rw_ui.Panel.None
+    if panel_open {
+        frame_action(mut f, .ClosePanel)
+    } else {
+        f.tap_valid = true
+        f.tap_x = e.x
+        f.tap_y = e.y
+    }
+    if touch && !placing && !panel_open {
+        if e.x < mid {
+            inp.joy_active = true
+            inp.joy_id = e.a
+            inp.joy_ox = e.x
+            inp.joy_oy = e.y
+            inp.joy_kx = 0.0
+            inp.joy_ky = 0.0
+        } else {
+            inp.jump_active = true
+            inp.jump_id = e.a
+            inp.touch_jump_edge = true
+        }
+    }
+}
+
+priv fn pointer_move(mut inp: InputState, ui: rw_ui.UiState, e: InputEvent, mut f: InputFrame) {
+    inp.pointer_x = e.x
+    inp.pointer_y = e.y
+    if inp.drag_active && e.a == inp.drag_pointer && inp.drag_region < ui.regions.n {
+        let reg = ui.regions.list[inp.drag_region]
+        if reg.slider is .Some(ch) {
+            frame_action(mut f, .SetVolume(ch, slider_frac(reg.rect, e.x)))
+        }
+    }
+    if inp.joy_active && e.a == inp.joy_id {
+        let dx = e.x - inp.joy_ox
+        let dy = e.y - inp.joy_oy
+        let len = std.f32.sqrt(dx * dx + dy * dy)
+        let k = if len > JOY_MAX { JOY_MAX / len } else { 1.0 }
+        inp.joy_kx = dx * k
+        inp.joy_ky = dy * k
+    }
+}
+
+priv fn pointer_up(mut inp: InputState, e: InputEvent) {
+    inp.pointer_x = e.x
+    inp.pointer_y = e.y
+    if inp.drag_active && e.a == inp.drag_pointer {
+        inp.drag_active = false
+        inp.drag_pointer = 0u32
+        inp.drag_region = 999999u64
+    }
+    if inp.joy_active && e.a == inp.joy_id {
+        inp.joy_active = false
+        inp.joy_id = 0u32
+        inp.joy_kx = 0.0
+        inp.joy_ky = 0.0
+    }
+    if inp.jump_active && e.a == inp.jump_id {
+        inp.jump_active = false
+        inp.jump_id = 0u32
+    }
+}
+
+priv fn clear_all(mut inp: InputState) {
+    for k in 0..KEY_COUNT { inp.held[k] = false; inp.edges[k] = false }
+    inp.joy_active = false
+    inp.joy_kx = 0.0
+    inp.joy_ky = 0.0
+    inp.jump_active = false
+    inp.drag_active = false
+}
+
+priv fn apply_event(mut inp: InputState, mut dev: Device, mut ui: rw_ui.UiState, e: InputEvent, mut f: InputFrame, placing: bool, mid: f32) {
+    match e.kind {
+        .KeyDown => handle_key(mut inp, e.a, true)
+        .KeyUp => handle_key(mut inp, e.a, false)
+        .PointerDown => pointer_down(mut inp, mut ui, e, mut f, placing, dev.touch_mode, mid)
+        .PointerMove => pointer_move(mut inp, ui, e, mut f)
+        .PointerUp => pointer_up(mut inp, e)
+        .SetMotion => { dev.reduced_motion = e.a != 0u32 }
+        .SetLocalTime => {
+            dev.local_progress = rw_core.clamp01(e.x)
+            f.local_time = .Some(dev.local_progress)
+        }
+        .FocusLost => clear_all(mut inp)
+    }
+}
+
+priv fn fill_move(inp: InputState, mut f: InputFrame) {
+    let l = key_index(.Left)
+    let r = key_index(.Right)
+    let j = key_index(.Jump)
+    let mut_dir: f32 = 0.0
+    if inp.held[r] && !inp.held[l] { mut_dir = 1.0 } else if inp.held[l] && !inp.held[r] { mut_dir = -1.0 }
+    if inp.joy_active {
+        if inp.joy_kx < - JOY_DEAD { mut_dir = -1.0 } else if inp.joy_kx > JOY_DEAD { mut_dir = 1.0 }
+    }
+    f.move_dir = mut_dir
+    f.jump_pressed = inp.edges[j] || inp.touch_jump_edge
+    f.jump_held = inp.held[j] || inp.jump_active
+    f.steer_active = f.move_dir != 0.0 || f.jump_held || f.jump_pressed
+}
+
+priv fn fill_key_edges(mut inp: InputState, mut ui: rw_ui.UiState, mut f: InputFrame) {
+    let panel_open = ui.panel != rw_ui.Panel.None
+    for k in 0..KEY_COUNT {
+        if !inp.edges[k] { continue }
+        f.any_key = true
+        if k == key_index(.Call) { f.key_call = true }
+        else if k == key_index(.Watch) { f.key_watch = true }
+        else if k == key_index(.Intent) { f.key_intent = true }
+        else if k == key_index(.Sound) { f.key_sound = true }
+        else if k == key_index(.Back) { f.key_back = true }
+        else if k == key_index(.Debug) { f.key_debug = true }
+        else if k == key_index(.Hints) { f.key_hints = true }
+        else if k == key_index(.Restart) { f.key_restart = true }
+        else if k == key_index(.CycleSpeed) { f.key_cycle_speed = true }
+        else if k == key_index(.BiomeNext) { f.key_biome_next = true }
+        else if k == key_index(.BiomePrev) { f.key_biome_prev = true }
+        else if k == key_index(.Hud) { f.key_hud = true }
+        else if k == key_index(.TimeMorning) { f.time_jump = .Some(.Dawn) }
+        else if k == key_index(.TimeNoon) { f.time_jump = .Some(.Day) }
+        else if k == key_index(.TimeAfternoon) { f.time_jump = .Some(.Afternoon) }
+        else if k == key_index(.TimeEvening) { f.time_jump = .Some(.Dusk) }
+        else if k == key_index(.TimeNight) { f.time_jump = .Some(.Night) }
+        else if k == key_index(.Tab) {
+            if panel_open { let _ = rw_ui.ui_focus_next(mut ui) }
+        } else if k == key_index(.Enter) && panel_open && ui.focus < ui.regions.n {
+            let reg = ui.regions.list[ui.focus]
+            if reg.slider is .Some(ch) {
+                frame_action(mut f, .SetVolume(ch, 0.5))
+            } else if !(reg.action is .Noop) {
+                frame_action(mut f, reg.action)
+            }
+        }
+    }
+}
+
+pub fn pump(mut inp: InputState, mut dev: Device, mut ui: rw_ui.UiState, placing: bool) -> InputFrame {
+    let f = input_frame_empty()
+    let mut_i: u64 = 0u64
+    let mut_n = inp.n
+    let mid = dev.view_x + dev.view_w * 0.5
+    while mut_i < mut_n {
+        apply_event(mut inp, mut dev, mut ui, inp.events[mut_i], mut f, placing, mid)
+        mut_i += 1u64
+    }
+    inp.n = 0u64
+    fill_move(inp, mut f)
+    fill_key_edges(mut inp, mut ui, mut f)
+    for k in 0..KEY_COUNT { inp.edges[k] = false }
+    inp.touch_jump_edge = false
+    f
+}

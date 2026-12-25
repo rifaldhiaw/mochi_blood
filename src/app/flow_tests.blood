@@ -1,0 +1,35 @@
+// owns: checks for flow helpers: wish open/lapse by time of day, goals tier up with kept wishes, UI actions
+// reads: rw_app (flow, state, step), rw_content, rw_ui, rw_save
+// writes: nothing
+// invariants: night lapses the day wish; the next day opens a fresh deterministic one; goals only climb
+namespace rw_app
+
+test "night lapses the wish and the next morning opens a new day" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    assert rw_content.wish_active(g.wish) && rw_content.wish_day_count(g.wish) == 1u64
+    g.clock.progress = 0.92
+    step_fixed(mut g, FIXED_DT)
+    assert !rw_content.wish_day_open(g.wish) && !rw_content.wish_active(g.wish)
+    g.clock.progress = 0.42
+    step_fixed(mut g, FIXED_DT)
+    assert rw_content.wish_active(g.wish) && rw_content.wish_day_count(g.wish) == 2u64
+}
+
+test "goals climb when wishes are kept and a matching gift keeps the wish" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    g.wish.kept = 2u32
+    step_fixed(mut g, FIXED_DT)
+    assert g.progress.home_tier == 1u32
+    g.wish.active = true
+    g.wish.kind = .Gift
+    g.wish.target_item = .Lantern
+    g.wish.day_open = true
+    let _ = rw_content.place_item(mut g.items, .Lantern, 200.0, 440.0, 450.0)
+    step_fixed(mut g, FIXED_DT)
+    assert rw_content.wish_kept_count(g.wish) == 3u32
+    assert memory_active(g.flow)
+    apply_ui_action(mut g, .DismissMemory)
+    assert g.flow.memory.phase != MemPhase.In
+}

@@ -1,0 +1,153 @@
+// owns: the day's wish state (one per day, deterministic), matching, keeping, night lapse
+// reads: rw_core.rng, rw_content biomes/spots/items
+// writes: Wish value passed `mut`
+// invariants: one active wish per day; kept_count never decreases; day 1 is always a friend wish
+namespace rw_content
+
+@derive(Copy, Eq)
+pub enum WishKind { Place, Friend, Snack, Gift }
+
+pub const PLACE_RANGE: f32 = 1500.0
+pub const PLACE_MAX_DY: f32 = 260.0
+pub const FRIEND_RANGE: f32 = 1200.0
+pub const SNACK_RANGE: f32 = 900.0
+pub const KEPT_FLASH: f32 = 3.4
+pub const LAPSE_FLASH: f32 = 2.6
+pub const MAX_KEEPSAKE_STARS: u32 = 6u32
+
+const W_PLACE: f32 = 38.0
+const W_FRIEND: f32 = 22.0
+const W_SNACK: f32 = 20.0
+const W_GIFT: f32 = 20.0
+
+@derive(Copy)
+pub struct Wish {
+    active: bool
+    kind: WishKind
+    target_spot: SpotKind
+    target_item: ItemKind
+    day: u64
+    kept: u32
+    flash: f32
+    lapse: f32
+    day_open: bool
+    last_kind: WishKind
+}
+
+pub fn wish_new() -> Wish {
+    Wish {
+        active: false
+        kind: .Friend
+        target_spot: .Den
+        target_item: .Lantern
+        day: 0u64
+        kept: 0u32
+        flash: 0.0
+        lapse: 0.0
+        day_open: false
+        last_kind: .Friend
+    }
+}
+
+pub fn wish_restore(kept: u32, day: u64) -> Wish {
+    let w = wish_new()
+    w.day = day
+    w.kept = kept
+    w
+}
+
+pub fn wish_active(w: Wish) -> bool { w.active }
+pub fn wish_kind(w: Wish) -> WishKind { w.kind }
+pub fn wish_target_spot(w: Wish) -> SpotKind { w.target_spot }
+priv fn wish_target_item(w: Wish) -> ItemKind { w.target_item }
+pub fn wish_day_open(w: Wish) -> bool { w.day_open }
+pub fn wish_day_count(w: Wish) -> u64 { w.day }
+pub fn wish_kept_count(w: Wish) -> u32 { w.kept }
+pub fn wish_kept_flash(w: Wish) -> f32 { w.flash }
+pub fn wish_lapse_flash(w: Wish) -> f32 { w.lapse }
+
+pub fn wish_seekable(w: Wish) -> bool {
+    w.active && (w.kind == .Place || w.kind == .Friend || w.kind == .Snack)
+}
+
+priv fn next_kind(k: WishKind, has_place: bool) -> WishKind {
+    match k {
+        .Place => WishKind.Friend
+        .Friend => WishKind.Snack
+        .Snack => if has_place { WishKind.Place } else { WishKind.Gift }
+        .Gift => if has_place { WishKind.Place } else { WishKind.Friend }
+    }
+}
+
+// Opens the day's wish. `places` lists undiscovered spot kinds in reach; returns true when a fresh wish was drawn.
+pub fn begin_day(mut w: Wish, seed: u64, biome: Biome, places: [SpotKind], place_n: u64) -> bool {
+    if w.day_open { return false }
+    w.day_open = true
+    w.day += 1u64
+    w.flash = 0.0
+    w.lapse = 0.0
+    w.active = false
+    let has_place = place_n > 0u64
+    let roll_seed = seed ^ 0x51A7u64 ^ (w.day.wrapping_mul(0x9E3779B1u64)) ^ (biome_index(biome) * 7919u64) ^ (w.kept.to_u64() << 9u64)
+    let roll = rw_core.hash01(roll_seed)
+    let kind: WishKind = if w.day == 1u64 {
+        WishKind.Friend
+    } else {
+        let wp = if has_place { W_PLACE } else { 0.0 }
+        let total = wp + W_FRIEND + W_SNACK + W_GIFT
+        let r = roll * total
+        let pick: WishKind = if r < wp { WishKind.Place }
+            else if r < wp + W_FRIEND { WishKind.Friend }
+            else if r < wp + W_FRIEND + W_SNACK { WishKind.Snack }
+            else { WishKind.Gift }
+        if pick == w.last_kind { next_kind(pick, has_place) } else { pick }
+    }
+    w.kind = kind
+    w.last_kind = kind
+    if kind == WishKind.Place && has_place {
+        let idx_roll = rw_core.hash01(seed ^ 0xA53Cu64 ^ (w.day.wrapping_mul(0x85EBCA77u64)) ^ biome_index(biome))
+        let idx = (idx_roll * place_n.to_f32()).to_u64() % place_n
+        w.target_spot = places[idx]
+    } else if kind == WishKind.Gift {
+        let gr = rw_core.hash01(seed ^ 0x3C6EF372u64 ^ (w.day.wrapping_mul(0xC2B2AE3Du64)))
+        w.target_item = if gr < 0.5 { ItemKind.Lantern } else { ItemKind.Fire }
+    }
+    if kind == WishKind.Place && !has_place { w.kind = WishKind.Friend }
+    w.active = true
+    true
+}
+
+pub fn match_spot(w: Wish, k: SpotKind) -> bool {
+    w.active && w.kind == .Place && w.target_spot == k
+}
+
+pub fn match_creature(w: Wish) -> bool { w.active && w.kind == .Friend }
+
+pub fn match_forage(w: Wish) -> bool { w.active && w.kind == .Snack }
+
+pub fn match_place(w: Wish, item: ItemKind) -> bool {
+    w.active && w.kind == .Gift && w.target_item == item
+}
+
+pub fn keep_wish_state(mut w: Wish) -> bool {
+    if !w.active { return false }
+    w.active = false
+    w.kept += 1u32
+    w.flash = KEPT_FLASH
+    w.lapse = 0.0
+    true
+}
+
+pub fn lapse_night(mut w: Wish) -> bool {
+    if !w.day_open { return false }
+    let had = w.active
+    w.active = false
+    w.day_open = false
+    if had { w.lapse = LAPSE_FLASH }
+    had
+}
+
+pub fn tick_wish(mut w: Wish, dt: f32) {
+    if w.flash > 0.0 { w.flash = rw_core.maxf(0.0, w.flash - dt) }
+    if w.lapse > 0.0 { w.lapse = rw_core.maxf(0.0, w.lapse - dt) }
+}

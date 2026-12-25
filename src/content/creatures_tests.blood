@@ -1,0 +1,31 @@
+// owns: pure checks for creature kinds, spawn/greet rules and nearest friend lookup
+// reads: rw_content (creatures, biomes)
+// writes: nothing
+// invariants: every biome maps to exactly one creature kind; greetings respect distance
+namespace rw_content
+
+test "each biome has one creature kind with its own temperament" {
+    assert kind_for_biome(.City) == CreatureKind.Pigeon
+    assert kind_for_biome(.Meadow) == CreatureKind.Bunny
+    assert kind_for_biome(.Grove) == CreatureKind.Squirrel
+    assert kind_for_biome(.Shore) == CreatureKind.Crab
+    assert kind_for_biome(.Aurora) == CreatureKind.Fox
+    assert react_radius(.Fox) > react_radius(.Crab)
+    assert wander_speed(.Squirrel) > wander_speed(.Pigeon)
+    let c = creatures_new(3u64)
+    let ok = spawn_at(mut c, .City, 360.0, 450.0, 200.0, 600.0)
+    assert ok && c.list.len() == 1u64
+    let f = nearest_friend(c, 100.0, 450.0, 700.0)
+    assert f.valid && f.x > 300.0 && f.kind == CreatureKind.Pigeon
+}
+
+test "a nearby Mochi is greeted once and cools down" {
+    let c = creatures_new(5u64)
+    let _ = spawn_at(mut c, .Meadow, 240.0, 450.0, 200.0, 600.0)
+    let p = rw_player.player_new(250.0, 430.0)
+    let platforms: Vec<rw_world.Platform> = [rw_world.platform_new(200.0, 450.0, 600.0, .Meadow)]
+    let out = update_creatures(mut c, .Meadow, p, 1.0 / 60.0, platforms.view_of())
+    assert out.greeted == 1u32
+    let out2 = update_creatures(mut c, .Meadow, p, 1.0 / 60.0, platforms.view_of())
+    assert out2.greeted == 0u32
+}

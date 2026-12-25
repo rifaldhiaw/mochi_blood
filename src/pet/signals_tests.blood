@@ -1,0 +1,49 @@
+// owns: checks for typed signal processing: need gains, mood, state, cues and single-application
+// reads: rw_pet (signals, needs, state), rw_player, rw_content
+// writes: nothing
+// invariants: queued signals drain once in order; cuddle reports hearts; fall shocks
+namespace rw_pet
+
+test "signals apply needs, mood, state and cues once" {
+    let pet = pet_new()
+    let p = rw_player.player_new(0.0, 0.0)
+    need_add(mut pet, .Hunger, -0.5)
+    let before = need_value(pet, .Hunger)
+    signal(mut pet, .EatBerry)
+    let cues = rw_content.cues_empty()
+    let _ = process_signals(mut pet, p, mut cues)
+    assert pet.signals.n == 0u64
+    assert need_value(pet, .Hunger) > before
+    assert cues.n == 1u64 && cues.ids[0u64] == rw_content.SfxId.EatBerry
+    let cues2 = rw_content.cues_empty()
+    assert !process_signals(mut pet, p, mut cues2)
+    assert cues2.n == 0u64
+    signal(mut pet, .Cuddle)
+    let cues3 = rw_content.cues_empty()
+    assert process_signals(mut pet, p, mut cues3)
+    assert cues3.n == 1u64 && cues3.ids[0u64] == rw_content.SfxId.Cuddle
+    assert pet.is_smiling
+    signal(mut pet, .Fall)
+    let cues4 = rw_content.cues_empty()
+    let _ = process_signals(mut pet, p, mut cues4)
+    assert pet.state == .Shocked && pet.is_shocked
+    assert cues4.n == 1u64 && cues4.ids[0u64] == rw_content.SfxId.PetMrrp
+    signal(mut pet, .Respawn)
+    let cues5 = rw_content.cues_empty()
+    let _ = process_signals(mut pet, p, mut cues5)
+    assert pet.state == .Idle && !pet.is_shocked && pet.bad_mood
+}
+
+test "multiple signals drain in order and cap at queue size" {
+    let pet = pet_new()
+    let p = rw_player.player_new(0.0, 0.0)
+    for _ in 0..12u64 { signal(mut pet, .Offer) }
+    assert pet.signals.n == SIGNAL_CAP
+    let cues = rw_content.cues_empty()
+    let _ = process_signals(mut pet, p, mut cues)
+    assert pet.signals.n == 0u64 && cues.n == 6u64
+    signal(mut pet, .NestSleep)
+    let cues2 = rw_content.cues_empty()
+    let _ = process_signals(mut pet, p, mut cues2)
+    assert cues2.n == 2u64 && cues2.ids[0u64] == rw_content.SfxId.PetPurr && cues2.ids[1u64] == rw_content.SfxId.Cosy
+}

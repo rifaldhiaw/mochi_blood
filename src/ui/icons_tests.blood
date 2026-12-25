@@ -1,0 +1,25 @@
+// owns: checks that every glyph emits commands within its box without filling the buffer
+// reads: rw_ui (icons), rw_render
+// writes: nothing
+// invariants: each icon draws at least one command
+namespace rw_ui
+
+test "every glyph draws commands" {
+    let c = rw_render.cmd_new(4096u64)
+    let col = rw_core.rgb(1.0, 1.0, 1.0)
+    icon_book(mut c, 0.0, 0.0, 20.0, col)
+    assert rw_render.cmd_count(c) >= 2u64
+    rw_render.cmd_clear(mut c)
+    icon_bag(mut c, 0.0, 0.0, 20.0, col)
+    icon_eye(mut c, 0.0, 0.0, 20.0, col)
+    icon_map(mut c, 0.0, 0.0, 20.0, col)
+    icon_speaker(mut c, 0.0, 0.0, 20.0, col, false)
+    icon_sun(mut c, 0.0, 0.0, 20.0, col)
+    icon_moon(mut c, 0.0, 0.0, 20.0, col)
+    icon_star(mut c, 0.0, 0.0, 20.0, col)
+    icon_house(mut c, 0.0, 0.0, 20.0, col)
+    icon_heart(mut c, 0.0, 0.0, 20.0, col)
+    icon_paw(mut c, 0.0, 0.0, 20.0, col)
+    icon_clock(mut c, 0.0, 0.0, 20.0, col)
+    assert rw_render.cmd_count(c) > 40u64 && !rw_render.cmd_full(c)
+}

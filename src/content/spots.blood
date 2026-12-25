@@ -1,0 +1,133 @@
+// owns: deterministic world spot kinds (typed SpotKind) and spot_for_rect (pure hash of rect + biome)
+// reads: rw_core.rng, rw_content biomes
+// writes: nothing
+// invariants: same rect + biome always yields the same spot id and kind; the home rect yields a den at x=80
+namespace rw_content
+
+@derive(Copy, Eq)
+pub enum SpotKind { Den, Warm, Shelter, View, Toy, Snack, Hangout }
+
+pub const SPOT_KIND_COUNT: u64 = 7u64
+
+pub fn spot_index(k: SpotKind) -> u64 {
+    match k {
+        .Den => 0u64
+        .Warm => 1u64
+        .Shelter => 2u64
+        .View => 3u64
+        .Toy => 4u64
+        .Snack => 5u64
+        .Hangout => 6u64
+    }
+}
+
+priv fn spot_from_index(i: u64) -> SpotKind {
+    let m = i % 7u64
+    if m == 1u64 { .Warm }
+    else if m == 2u64 { .Shelter }
+    else if m == 3u64 { .View }
+    else if m == 4u64 { .Toy }
+    else if m == 5u64 { .Snack }
+    else if m == 6u64 { .Hangout }
+    else { .Den }
+}
+
+pub fn spot_cozy(k: SpotKind) -> bool {
+    match k {
+        .Den | .Warm | .Shelter => true
+        .View | .Toy | .Snack | .Hangout => false
+    }
+}
+
+@derive(Copy)
+pub struct Spot {
+    valid: bool
+    kind: SpotKind
+    x: f32
+    y: f32
+    plat_x: f32
+    plat_y: f32
+    plat_w: f32
+    id: u64
+}
+
+pub fn spot_none() -> Spot {
+    Spot { valid: false, kind: .Den, x: 0.0, y: 0.0, plat_x: 0.0, plat_y: 0.0, plat_w: 0.0, id: 0u64 }
+}
+
+pub const START_DEN_X: f32 = 80.0
+pub const SPOT_MARGIN: f32 = 86.0
+const SPOT_OPEN_CUTOFF: f32 = 0.22
+
+priv fn pick_kind(k: f32, b: Biome) -> SpotKind {
+    // Weighted cozy-to-playful ladder per biome (cumulative thresholds).
+    let t1 = match b {
+        .Meadow => 0.18
+        .Grove => 0.16
+        .Shore => 0.12
+        .Aurora => 0.16
+        .City => 0.12
+    }
+    let t2 = match b {
+        .Meadow => 0.36
+        .Grove => 0.28
+        .Shore => 0.26
+        .Aurora => 0.36
+        .City => 0.32
+    }
+    let t3 = match b {
+        .Meadow => 0.48
+        .Grove => 0.44
+        .Shore => 0.44
+        .Aurora => 0.54
+        .City => 0.52
+    }
+    let t4 = match b {
+        .Meadow => 0.66
+        .Grove => 0.54
+        .Shore => 0.62
+        .Aurora => 0.68
+        .City => 0.62
+    }
+    let t5 = match b {
+        .Meadow => 0.78
+        .Grove => 0.68
+        .Shore => 0.76
+        .Aurora => 0.80
+        .City => 0.76
+    }
+    let t6 = match b {
+        .Meadow => 0.90
+        .Grove => 0.80
+        .Shore => 0.88
+        .Aurora => 0.90
+        .City => 0.90
+    }
+    if k < t1 { .Den }
+    else if k < t2 { .Warm }
+    else if k < t3 { .Shelter }
+    else if k < t4 { .View }
+    else if k < t5 { .Toy }
+    else if k < t6 { .Snack }
+    else { .Hangout }
+}
+
+pub fn spot_for_rect(plat_x: f32, plat_y: f32, plat_w: f32, b: Biome, home: bool) -> Spot {
+    if home && plat_w >= 600.0 {
+        let sx = rw_core.clampf(START_DEN_X, plat_x + SPOT_MARGIN, plat_x + plat_w - SPOT_MARGIN)
+        let seed = rw_core.hash_words(std.f32.to_bits(plat_x).to_u64(), std.f32.to_bits(plat_y).to_u64(), std.f32.to_bits(plat_w).to_u64(), 101u64)
+        return Spot { valid: true, kind: .Den, x: sx, y: plat_y, plat_x, plat_y, plat_w, id: rw_core.mix64(seed) | 1u64 }
+    }
+    if plat_w < 190.0 { return spot_none() }
+    let base = rw_core.hash_words(std.f32.to_bits(plat_x).to_u64(), std.f32.to_bits(plat_y).to_u64(), std.f32.to_bits(plat_w).to_u64(), 0x5917u64 + biome_index(b) * 131u64)
+    if rw_core.hash01(base + 11u64) < SPOT_OPEN_CUTOFF { return spot_none() }
+    let kind = pick_kind(rw_core.hash01(base + 23u64), b)
+    let span = plat_w - SPOT_MARGIN * 2.0
+    let x = if span <= 0.0 {
+        plat_x + plat_w * 0.5
+    } else {
+        plat_x + SPOT_MARGIN + rw_core.hash01(base + 37u64) * span
+    }
+    let id = rw_core.mix64(base + 101u64 + spot_index(kind) * 7u64) | 1u64
+    Spot { valid: true, kind, x, y: plat_y, plat_x, plat_y, plat_w, id }
+}

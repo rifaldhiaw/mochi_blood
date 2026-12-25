@@ -1,0 +1,27 @@
+// owns: pure checks for the bounded little-endian byte writer
+// reads: rw_core.pack
+// writes: nothing
+// invariants: overflow marks full and leaves earlier bytes intact
+namespace rw_core
+
+test "pack writes little-endian fields and truncates on overflow" {
+    let p = pack_new(16u64)
+    pack_u8(mut p, 7u8)
+    pack_u16(mut p, 258u16)
+    pack_u32(mut p, 0x11223344u32)
+    pack_f32(mut p, 1.5)
+    assert pack_len(p) == 11u64
+    assert !pack_full(p)
+    let v = pack_view(p)
+    assert v[0u64] == 7u8 && v[1u64] == 2u8 && v[2u64] == 1u8
+    assert v[3u64] == 0x44u8 && v[6u64] == 0x11u8
+    pack_u32(mut p, 0x55667788u32)
+    assert pack_len(p) == 15u64
+    pack_u16(mut p, 9u16)
+    assert pack_full(p)
+    assert pack_len(p) == 15u64
+    pack_clear(mut p)
+    assert pack_len(p) == 0u64 && !pack_full(p)
+    pack_u8(mut p, 1u8)
+    pack_u8(mut p, 2u8)
+}

@@ -1,0 +1,28 @@
+// owns: HUD checks: regions registered for pods/dial/dock, watch chip replaces pods, memory overlay region
+// reads: rw_render (frame, hud), rw_app, rw_host, rw_ui
+// writes: nothing
+// invariants: HUD always exposes at least mood pod, time dial, dock toggle; memory mode exposes only the dismiss overlay
+namespace rw_render
+
+test "hud registers core regions and memory overlay replaces them" {
+    let g = rw_app.new_game()
+    rw_app.step_fixed(mut g, rw_app.FIXED_DT)
+    let out: Vec<u8> = Vec.with_capacity(rw_app.DRAW_CAP + 64u64)
+    for _ in 0..rw_app.DRAW_CAP + 64u64 { out.push(0u8) }
+    let _ = draw_frame(mut g, mut out)
+    let mut_pod = false
+    let mut_dial = false
+    let mut_dock = false
+    for i in 0..g.ui.regions.n {
+        let reg = g.ui.regions.list[i]
+        if reg.id is .MoodPod { mut_pod = true }
+        if reg.id is .TimeDial { mut_dial = true }
+        if reg.id is .DockToggle { mut_dock = true }
+    }
+    assert mut_pod && mut_dial && mut_dock
+    rw_app.flow_start_memory(mut g.flow, 80.0, 432.0)
+    let _ = draw_frame(mut g, mut out)
+    assert g.ui.regions.n == 1u64
+    assert g.ui.regions.list[0u64].id is .MemoryOverlay
+    assert g.ui.regions.list[0u64].action is .DismissMemory
+}

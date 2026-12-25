@@ -1,0 +1,352 @@
+// owns: needs (typed Need + clamped need_add), typed Signal queue and process_signals, drives, need decay, comfort, rest rules
+// reads: Pet, Player, world platforms, Items, PetSense
+// writes: Pet needs/timers/state via need_add/process_signals; returns Drives / cues
+// invariants: need_add is the only clamped write path for needs; signals are applied once in process_signals
+namespace rw_pet
+
+@derive(Copy, Eq)
+pub enum Need { Hunger, Energy, Stress, Affection, Boredom }
+
+const HUNGER_RATE: f32 = 0.003
+const AFFECTION_DECAY_RATE: f32 = 0.0003
+const ENERGY_IDLE_RATE: f32 = 0.0012
+const ENERGY_MOVE_RATE: f32 = 0.0028
+const ENERGY_STARVE_RATE: f32 = 0.01
+const ENERGY_SLEEP_RATE: f32 = 0.008
+const ENERGY_SLEEP_COMFORT_RATE: f32 = 0.022
+const ENERGY_SLEEP_HOME_RATE: f32 = 0.03
+const NIGHT_STRESS_RATE: f32 = 0.005
+const WET_STRESS_RATE: f32 = 0.006
+const WET_REST_BIAS: f32 = 1.4
+const MOVE_SPEED_MIN: f32 = 0.08
+const PLACE_SHIFT_DIST: f32 = 60.0
+const BOREDOM_DELAY: f32 = 8.0
+const BOREDOM_RATE: f32 = 0.15
+const BOREDOM_RELIEF_RATE: f32 = 0.5
+pub const BOREDOM_MAX: f32 = 2.0
+const NEST_SLEEP_BONUS: f32 = 0.35
+const EXPLORE_SPOT_BONUS: f32 = 0.35
+pub const SLEEPY_ENERGY: f32 = 0.32
+pub const HOME_RUN_ENERGY: f32 = 0.24
+const SLEEPY_HOME_SCORE: f32 = 3.2
+const SLEEPY_NEST_SCORE: f32 = 3.4
+const EAT_DRIVE_WEIGHT: f32 = 3.2
+const SLEEP_DRIVE_WEIGHT: f32 = 2.2
+const SLEEP_HUNGER_PENALTY: f32 = 0.8
+const SLEEP_STRESS_WEIGHT: f32 = 0.4
+const SLEEP_EMERGENCY_ENERGY: f32 = 0.08
+const SLEEP_EMERGENCY_SCORE: f32 = 4.0
+const REST_DRIVE_WEIGHT: f32 = 2.5
+const PLAY_DRIVE_WEIGHT: f32 = 2.8
+const PILE_PLAY_WEIGHT: f32 = 1.6
+const POUNCE_DRIVE_WEIGHT: f32 = 2.0
+const POUNCE_CHANCE: f32 = 0.1
+const BOREDOM_DRIVE_WEIGHT: f32 = 0.7
+const EXPLORE_BASE_MIN: f32 = 0.5
+const EXPLORE_BASE_JITTER: f32 = 0.4
+const IDLE_BASE_MIN: f32 = 0.4
+const IDLE_BASE_JITTER: f32 = 0.4
+const IDLE_TIRED_WEIGHT: f32 = 0.3
+
+@derive(Copy)
+pub struct Drives {
+    eat: f32
+    sleep: f32
+    rest: f32
+    play: f32
+    pounce: f32
+    explore: f32
+    idle: f32
+}
+
+pub fn need_value(pet: Pet, id: Need) -> f32 {
+    match id {
+        .Hunger => pet.hunger
+        .Energy => pet.energy
+        .Stress => pet.stress
+        .Affection => pet.affection
+        .Boredom => pet.boredom
+    }
+}
+
+pub fn need_add(mut pet: Pet, id: Need, delta: f32) {
+    match id {
+        .Hunger => { pet.hunger = rw_core.clampf(pet.hunger + delta, 0.0, 1.0) }
+        .Energy => { pet.energy = rw_core.clampf(pet.energy + delta, 0.0, 1.0) }
+        .Stress => { pet.stress = rw_core.clampf(pet.stress + delta, 0.0, 1.0) }
+        .Affection => { pet.affection = rw_core.clampf(pet.affection + delta, 0.0, 1.0) }
+        .Boredom => { pet.boredom = rw_core.clampf(pet.boredom + delta, 0.0, BOREDOM_MAX) }
+    }
+}
+
+pub fn movement_effort(p: rw_player.Player) -> f32 {
+    let speed = rw_core.clamp01(rw_core.absf(p.vx) / rw_player.MAX_SPEED)
+    if speed < MOVE_SPEED_MIN { 0.0 } else { speed }
+}
+
+pub fn energy_factor(pet: Pet) -> f32 {
+    let energy = need_value(pet, .Energy)
+    let f = rw_core.clampf(energy / 0.4, 0.0, 1.0)
+    if energy < 0.1 { 0.0 } else { f }
+}
+
+pub fn is_at_nest(sense: PetSense, p: rw_player.Player) -> bool {
+    if !sense.has_nest || !p.on_ground { return false }
+    let dx = rw_core.absf(p.x - sense.nest_x)
+    let dy = rw_core.absf(p.y - sense.nest_y)
+    dx <= rw_world.NEST_SLEEP_RADIUS && dy <= 45.0
+}
+
+pub fn is_at_rest_spot(sense: PetSense, p: rw_player.Player) -> bool {
+    if !sense.has_rest || !p.on_ground { return false }
+    let dx = rw_core.absf(p.x - sense.rest_x)
+    let dy = rw_core.absf(p.y - sense.rest_y)
+    dx <= rw_world.NEST_SLEEP_RADIUS && dy <= 45.0
+}
+
+pub fn nearest_comfort(world: rw_world.World, items: rw_content.Items, px: f32, py: f32) -> rw_world.Surface {
+    for plat in world.plats {
+        if plat.camp_x >= 0.0 {
+            let cx = plat.x + plat.camp_x
+            let dx = cx - px
+            let dy = plat.y - py
+            if dx * dx + dy * dy < 350.0 * 350.0 {
+                return rw_world.Surface { valid: true, x: cx, y: plat.y, w: 0.0 }
+            }
+        }
+    }
+    for f in items.fires {
+        let dx = f.x - px
+        let dy = f.y - py
+        if dx * dx + dy * dy < 350.0 * 350.0 {
+            return rw_world.Surface { valid: true, x: f.x, y: f.y, w: 0.0 }
+        }
+    }
+    for l in items.lanterns {
+        let dx = l.x - px
+        let dy = l.y - py
+        if dx * dx + dy * dy < 350.0 * 350.0 {
+            return rw_world.Surface { valid: true, x: l.x, y: l.y, w: 0.0 }
+        }
+    }
+    rw_world.surface_none()
+}
+
+pub fn sleep_sheltered(p: rw_player.Player, world: rw_world.World, items: rw_content.Items, sense: PetSense) -> bool {
+    if is_at_nest(sense, p) || is_at_rest_spot(sense, p) { return true }
+    nearest_comfort(world, items, p.x, p.y).valid
+}
+
+pub fn sleep_energy_rate(p: rw_player.Player, world: rw_world.World, items: rw_content.Items, sense: PetSense) -> f32 {
+    if is_at_nest(sense, p) { ENERGY_SLEEP_HOME_RATE }
+    else if is_at_rest_spot(sense, p) || nearest_comfort(world, items, p.x, p.y).valid { ENERGY_SLEEP_COMFORT_RATE }
+    else { ENERGY_SLEEP_RATE }
+}
+
+pub fn rest_target(sense: PetSense) -> rw_content.Spot {
+    if sense.has_nest {
+        rw_content.Spot { valid: true, kind: .Den, x: sense.nest_x, y: sense.nest_y, plat_x: sense.nest_x, plat_y: sense.nest_y, plat_w: 0.0, id: 0u64 }
+    } else {
+        rw_content.spot_none()
+    }
+}
+
+pub fn home_pace(pet: Pet) -> f32 {
+    let energy = need_value(pet, .Energy)
+    if energy < HOME_RUN_ENERGY { 1.0 } else { 0.28 + energy * 0.25 }
+}
+
+pub fn update_place(mut pet: Pet, p: rw_player.Player, dt: f32) {
+    let dx = p.x - pet.place_x
+    let dy = p.y - pet.place_y
+    if dx * dx + dy * dy > PLACE_SHIFT_DIST * PLACE_SHIFT_DIST {
+        pet.place_x = p.x
+        pet.place_y = p.y
+        pet.stay_timer = 0.0
+    } else {
+        pet.stay_timer += dt
+    }
+    if pet.stay_timer > BOREDOM_DELAY {
+        need_add(mut pet, .Boredom, BOREDOM_RATE * dt)
+    } else {
+        need_add(mut pet, .Boredom, -BOREDOM_RELIEF_RATE * dt)
+    }
+}
+
+pub fn update_needs(mut pet: Pet, p: rw_player.Player, dt: f32, world: rw_world.World, items: rw_content.Items, sense: PetSense) {
+    need_add(mut pet, .Hunger, -HUNGER_RATE * dt)
+    need_add(mut pet, .Affection, -AFFECTION_DECAY_RATE * dt)
+    if pet.state == .Sleep {
+        let rate = sleep_energy_rate(p, world, items, sense)
+        need_add(mut pet, .Energy, rate * dt)
+    } else {
+        let effort = movement_effort(p)
+        need_add(mut pet, .Energy, -(ENERGY_IDLE_RATE + ENERGY_MOVE_RATE * effort) * dt)
+    }
+    if need_value(pet, .Hunger) < 0.1 {
+        need_add(mut pet, .Energy, -ENERGY_STARVE_RATE * dt)
+    }
+    if is_at_rest_spot(sense, p) || is_at_nest(sense, p) {
+        need_add(mut pet, .Stress, -0.055 * dt)
+    } else if !sleep_sheltered(p, world, items, sense) {
+        if sense.is_night { need_add(mut pet, .Stress, NIGHT_STRESS_RATE * dt) }
+        if sense.is_wet { need_add(mut pet, .Stress, WET_STRESS_RATE * dt) }
+    }
+}
+
+pub fn update_comfort(mut pet: Pet, p: rw_player.Player, dt: f32, world: rw_world.World, items: rw_content.Items, mut cues: rw_content.CueList) {
+    let comfort = nearest_comfort(world, items, p.x, p.y)
+    if comfort.valid {
+        let dx = comfort.x - p.x
+        let dy = comfort.y - p.y
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        if dist < 200.0 {
+            if !pet.rest_happy_triggered {
+                pet.rest_happy_triggered = true
+                start_smile(mut pet, 3.0)
+                need_add(mut pet, .Energy, 0.15)
+                need_add(mut pet, .Stress, -0.2)
+                rw_content.cue_push(mut cues, .PetPurr)
+                rw_content.cue_push(mut cues, .Cosy)
+            }
+            need_add(mut pet, .Energy, 0.05 * dt)
+            need_add(mut pet, .Stress, -0.03 * dt)
+            need_add(mut pet, .Affection, 0.012 * dt)
+        } else if dist > 300.0 {
+            pet.rest_happy_triggered = false
+        }
+    } else {
+        pet.rest_happy_triggered = false
+    }
+}
+
+pub fn nearest_food(items: rw_content.Items, px: f32, py: f32) -> rw_content.Spot {
+    let best = rw_content.spot_none()
+    let mut_min_d = 1000000000.0
+    for m in items.moths {
+        let dx = m.x - px
+        let dy = m.y - py
+        if dy < -28.0 || dy > 28.0 { continue }
+        let d = dx * dx + dy * dy
+        if d < mut_min_d {
+            mut_min_d = d
+            best = rw_content.Spot { valid: true, kind: .Snack, x: m.x, y: m.y, plat_x: 0.0, plat_y: 0.0, plat_w: 0.0, id: 0u64 }
+        }
+    }
+    for b in items.berries {
+        if b.abyssal { continue }
+        let dx = b.x - px
+        let dy = b.y - py
+        let d = dx * dx + dy * dy
+        if d < mut_min_d {
+            mut_min_d = d
+            best = rw_content.Spot { valid: true, kind: .Snack, x: b.x, y: b.y, plat_x: 0.0, plat_y: 0.0, plat_w: 0.0, id: 0u64 }
+        }
+    }
+    for t in items.treats {
+        let dx = t.x - px
+        let dy = t.y - py
+        let d = dx * dx + dy * dy
+        if d < mut_min_d {
+            mut_min_d = d
+            best = rw_content.Spot { valid: true, kind: .Snack, x: t.x, y: t.y, plat_x: 0.0, plat_y: 0.0, plat_w: 0.0, id: 0u64 }
+        }
+    }
+    for f in items.forage {
+        let dx = f.x - px
+        let dy = f.y - py
+        let d = dx * dx + dy * dy
+        if d < mut_min_d {
+            mut_min_d = d
+            best = rw_content.Spot { valid: true, kind: .Snack, x: f.x, y: f.y, plat_x: 0.0, plat_y: 0.0, plat_w: 0.0, id: 0u64 }
+        }
+    }
+    best
+}
+
+pub fn nearest_toy(items: rw_content.Items, px: f32, py: f32) -> rw_content.Spot {
+    let best = rw_content.spot_none()
+    let mut_min_d = 1000000000.0
+    for b in items.balls {
+        let dx = b.x - px
+        let dy = b.y - py
+        let d = dx * dx + dy * dy
+        if d < mut_min_d {
+            mut_min_d = d
+            best = rw_content.Spot { valid: true, kind: .Toy, x: b.x, y: b.y, plat_x: 0.0, plat_y: 0.0, plat_w: 0.0, id: 0u64 }
+        }
+    }
+    for f in items.feathers {
+        let dx = f.x - px
+        let dy = f.y - py
+        let d = dx * dx + dy * dy
+        if d < mut_min_d {
+            mut_min_d = d
+            best = rw_content.Spot { valid: true, kind: .Toy, x: f.x, y: f.y, plat_x: 0.0, plat_y: 0.0, plat_w: 0.0, id: 0u64 }
+        }
+    }
+    best
+}
+
+pub fn compute_drives(mut pet: Pet, p: rw_player.Player, world: rw_world.World, items: rw_content.Items, sense: PetSense) -> Drives {
+    let hunger = need_value(pet, .Hunger)
+    let energy = need_value(pet, .Energy)
+    let stress = need_value(pet, .Stress)
+    let boredom = need_value(pet, .Boredom)
+    let food = nearest_food(items, p.x, p.y)
+    let eat = if food.valid && pet.visit_cool <= 0.0 {
+        (1.1 - hunger) * EAT_DRIVE_WEIGHT
+            * rw_core.clampf(1.0 - stress, 0.2, 1.0)
+            * rw_core.clampf(0.2 + energy * 0.8, 0.0, 1.0)
+    } else { 0.0 }
+    let sleep_base = (1.0 - energy) * SLEEP_DRIVE_WEIGHT
+        - (1.0 - hunger) * SLEEP_HUNGER_PENALTY
+        + stress * SLEEP_STRESS_WEIGHT
+    let nap_bias = if sense.prefer_rest { 1.8 } else { 0.0 }
+    let sleep_init = rw_core.clampf(sleep_base + nap_bias, 0.0, 5.0)
+    let sleep = if energy < SLEEP_EMERGENCY_ENERGY {
+        SLEEP_EMERGENCY_SCORE
+    } else if energy < SLEEPY_ENERGY {
+        if is_at_nest(sense, p) { SLEEPY_NEST_SCORE } else { SLEEPY_HOME_SCORE }
+    } else if is_at_nest(sense, p) && energy < 0.85 {
+        rw_core.clampf(sleep_init + NEST_SLEEP_BONUS, 0.0, 5.0)
+    } else {
+        sleep_init
+    }
+    let comfort = rest_target(sense)
+    let rest_base = if sense.prefer_rest {
+        rw_core.clampf((1.0 - energy) * REST_DRIVE_WEIGHT + 1.8, 0.0, 5.0)
+    } else if energy < 0.7 {
+        (1.0 - energy) * REST_DRIVE_WEIGHT
+    } else {
+        0.0
+    }
+    let wet_pull = if sense.is_wet && !sleep_sheltered(p, world, items, sense) {
+        WET_REST_BIAS * rw_core.clampf(0.18 + stress * 2.0, 0.0, 1.0)
+    } else { 0.0 }
+    let rest = if comfort.valid && (pet.visit_cool <= 0.0 || sense.prefer_rest) {
+        rw_core.clampf(rest_base + wet_pull, 0.0, 5.0)
+    } else { 0.0 }
+    let toy = nearest_toy(items, p.x, p.y)
+    let toy_play = if toy.valid && rw_core.absf(toy.x - p.x) < 420.0 && (pet.play_cool <= 0.0 || pet.state == .Play) {
+        PLAY_DRIVE_WEIGHT * rw_core.clampf(energy / 0.35, 0.0, 1.0)
+    } else { 0.0 }
+    let pile = rw_content.nearest_pile(items, p.x, p.y)
+    let pile_play = if pile.0 && rw_core.absf(pile.1 - p.x) < 360.0 && (pet.play_cool <= 0.0 || pet.state == .Play) {
+        PILE_PLAY_WEIGHT * rw_core.clampf(energy / 0.35, 0.0, 1.0)
+    } else { 0.0 }
+    let play = if pile_play > toy_play { pile_play } else { toy_play }
+    let r = pet.rng
+    let pounce_roll = rw_core.rng_f32(mut r)
+    let pounce = if pet.state == .Wander && p.on_ground && pet.play_cool <= 0.0 && energy > 0.6 && hunger > 0.3 && pounce_roll < POUNCE_CHANCE {
+        POUNCE_DRIVE_WEIGHT
+    } else { 0.0 }
+    let wander_base = EXPLORE_BASE_MIN + rw_core.rng_range(mut r, 0.0, EXPLORE_BASE_JITTER)
+    let spot_pull = if sense.has_explore && pet.call_timer <= 0.0 { EXPLORE_SPOT_BONUS } else { 0.0 }
+    let explore_raw = (wander_base + spot_pull + boredom * BOREDOM_DRIVE_WEIGHT) * energy_factor(pet)
+    let explore = if sense.prefer_stay || sense.prefer_rest { explore_raw * 0.25 } else { explore_raw }
+    let calm_bonus = (if sense.prefer_stay { 0.7 } else { 0.0 }) + (if pet.call_timer > 0.0 { 0.4 } else { 0.0 })
+    let idle = IDLE_BASE_MIN + rw_core.rng_range(mut r, 0.0, IDLE_BASE_JITTER) + (1.0 - energy) * IDLE_TIRED_WEIGHT + calm_bonus
+    pet.rng = r
+    Drives { eat, sleep, rest, play, pounce, explore, idle }
+}

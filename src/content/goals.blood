@@ -1,0 +1,59 @@
+// owns: home goal ladder (three tiers from kept wishes + keepsake-book count)
+// reads: rw_content.strings
+// writes: nothing (progress derivable from kept wishes + book count)
+// invariants: stage never skips a tier; progress is capped at the goal target
+namespace rw_content
+
+pub const STAGE_COUNT: u32 = 3u32
+
+@derive(Copy, Eq)
+pub enum GoalKind { KeepWishes, BookKeepsakes }
+
+@derive(Copy)
+pub struct Goal {
+    valid: bool
+    kind: GoalKind
+    target: u64
+    tier: u32
+}
+
+pub fn goal_for(tier: u32) -> Goal {
+    if tier == 1u32 {
+        Goal { valid: true, kind: .KeepWishes, target: 2u64, tier: 1u32 }
+    } else if tier == 2u32 {
+        Goal { valid: true, kind: .BookKeepsakes, target: 3u64, tier: 2u32 }
+    } else if tier == 3u32 {
+        Goal { valid: true, kind: .KeepWishes, target: 5u64, tier: 3u32 }
+    } else {
+        Goal { valid: false, kind: .KeepWishes, target: 0u64, tier: 0u32 }
+    }
+}
+
+pub fn stage_of(kept: u32, book_count: u64) -> u32 {
+    let stage: u32 = 0u32
+    if kept >= 2u32 { stage = 1u32 }
+    if stage == 1u32 && book_count >= 3u64 { stage = 2u32 }
+    if stage == 2u32 && kept >= 5u32 { stage = 3u32 }
+    stage
+}
+
+priv fn tier_of(stage: u32) -> u32 {
+    if stage > STAGE_COUNT { STAGE_COUNT } else { stage }
+}
+
+pub fn done(stage: u32) -> bool { stage >= STAGE_COUNT }
+
+pub fn progress(tier: u32, kept: u32, book_count: u64) -> u64 {
+    let g = goal_for(tier)
+    if !g.valid { return 0u64 }
+    let raw = match g.kind {
+        .KeepWishes => kept.to_u64()
+        .BookKeepsakes => book_count
+    }
+    if raw > g.target { g.target } else { raw }
+}
+
+pub fn goal_target(tier: u32) -> u64 {
+    let g = goal_for(tier)
+    g.target
+}

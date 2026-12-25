@@ -1,0 +1,71 @@
+// owns: steering ownership (Lead: Self/Walk/Linger) - who picks movement right now
+// reads: user steer input, Pet state, Player on_ground
+// writes: Pet.lead, Pet.ai_control_factor, Pet.intent_*, Pet.state via transitions
+// invariants: any steer input takes ownership immediately; release lingers 1.2s on the ground then returns to Self
+namespace rw_pet
+
+pub const LEAD_LINGER_TIME: f32 = 1.2
+const LEAD_FIRST_DECISION: f32 = 0.9
+
+@derive(Copy, Eq)
+pub enum LeadMode { Auto, Walk, Linger }
+
+@derive(Copy)
+pub struct Lead {
+    mode: LeadMode
+    linger: f32
+}
+
+pub fn lead_new() -> Lead {
+    Lead { mode: .Auto, linger: 0.0 }
+}
+
+pub fn lead_user_leading(pet: Pet) -> bool { pet.lead.mode == .Walk }
+
+pub fn lead_user_owns(pet: Pet) -> bool { pet.lead.mode != .Auto }
+
+pub fn lead_take(mut pet: Pet) {
+    if !lead_user_owns(pet) { return }
+    pet.lead = lead_new()
+    pet.ai_control_factor = 1.0
+    pet.decision_counter = LEAD_FIRST_DECISION
+    reset_intent(mut pet)
+}
+
+// Returns true when Mochi is autonomous this frame (FSM may run).
+pub fn update_lead(mut pet: Pet, p: rw_player.Player, steer: bool, dt: f32, mut cues: rw_content.CueList) -> bool {
+    if steer {
+        if pet.lead.mode != .Walk {
+            if pet.state == .Sleep {
+                rw_content.cue_push(mut cues, .PetMrrp)
+            }
+            if pet.state != .Shocked { transition_idle(mut pet) }
+            pet.lead.mode = .Walk
+        }
+        pet.lead.linger = LEAD_LINGER_TIME
+        pet.ai_control_factor = 0.0
+        reset_intent(mut pet)
+        false
+    } else if pet.lead.mode == .Walk {
+        pet.lead.mode = .Linger
+        pet.lead.linger = LEAD_LINGER_TIME
+        pet.ai_control_factor = 0.0
+        reset_intent(mut pet)
+        false
+    } else if pet.lead.mode == .Linger {
+        pet.lead.linger -= dt
+        pet.ai_control_factor = 0.0
+        reset_intent(mut pet)
+        if pet.lead.linger <= 0.0 && p.on_ground {
+            pet.lead = lead_new()
+            pet.ai_control_factor = 1.0
+            pet.decision_counter = LEAD_FIRST_DECISION
+            true
+        } else {
+            false
+        }
+    } else {
+        pet.ai_control_factor = 1.0
+        true
+    }
+}

@@ -1,0 +1,221 @@
+// owns: Mochi's independent attention layer (typed GazeKind cues, scoring, tracking by kind+proximity, scanning, look_x/y)
+// reads: Player facing/velocity, Items, PetSense friend, Pet state, rng_attention
+// writes: Pet.gaze, Player.look_x/y, Player.facing (from velocity), Pet cues (PetTurn)
+// invariants: gaze never writes intent/state/velocity; targets are tracked by kind + proximity, never by index
+namespace rw_pet
+
+@derive(Copy, Eq)
+pub enum GazeKind { Scan, Creature, Moth, Toy, Food, Warm, Path, Rustle }
+
+const TRACK_RADIUS: f32 = 38.0
+const SWITCH_MARGIN: f32 = 0.16
+const REST_TIME: f32 = 2.4
+
+@derive(Copy)
+pub struct GazeCue {
+    kind: GazeKind = .Scan
+    x: f32 = 0.0
+    y: f32 = 0.0
+    score: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Gaze {
+    cue: GazeCue
+    hold: f32 = 0.0
+    lock: f32 = 0.0
+    ignore_kind: GazeKind = .Scan
+    ignore_timer: f32 = 0.0
+    turn_cool: f32 = 0.0
+    look_x: f32 = 0.85
+    look_y: f32 = 0.0
+}
+
+pub fn gaze_new() -> Gaze { Gaze { cue: GazeCue {} } }
+
+pub fn gaze_engaged(gaze: Gaze) -> bool {
+    gaze.cue.kind != .Scan && gaze.cue.kind != .Path && gaze.hold > 0.0
+}
+
+pub fn gaze_exciting(gaze: Gaze) -> bool {
+    if !gaze_engaged(gaze) { return false }
+    gaze.cue.kind == .Creature || gaze.cue.kind == .Toy || gaze.cue.kind == .Rustle
+}
+
+pub fn gaze_notice(mut pet: Pet) {
+    pet.gaze.hold = 0.0
+    pet.gaze.lock = 0.0
+    pet.gaze.ignore_timer = 0.0
+    pet.gaze.cue = GazeCue {}
+}
+
+@derive(Copy)
+priv struct Sights {
+    best: GazeCue
+    tracked: GazeCue
+    previous: GazeCue
+    track_dist: f32
+    ignore: GazeKind
+    px: f32
+    py: f32
+}
+
+priv fn offer_cue(mut s: Sights, kind: GazeKind, x: f32, y: f32, range: f32, priority: f32) {
+    if kind == s.ignore { return }
+    let dx = x - s.px
+    let dy = y - s.py
+    let d = dx * dx + dy * dy
+    if d > range * range || d < 2.0 * 2.0 { return }
+    let score = priority - 0.32 * d / (range * range)
+    let cue = GazeCue { kind, x, y, score }
+    if score > s.best.score { s.best = cue }
+    if kind == s.previous.kind {
+        let tx = x - s.previous.x
+        let ty = y - s.previous.y
+        let delta = tx * tx + ty * ty
+        if delta < s.track_dist {
+            s.track_dist = delta
+            s.tracked = cue
+        }
+    }
+}
+
+priv fn sights(pet: Pet, p: rw_player.Player, items: rw_content.Items, sense: PetSense) -> Sights {
+    let rushing = lead_user_owns(pet) && rw_core.absf(p.vx) > 80.0
+    let rs: f32 = if rushing { 0.75 } else { 1.0 }
+    let s = Sights {
+        best: GazeCue {}
+        tracked: GazeCue {}
+        previous: pet.gaze.cue
+        track_dist: TRACK_RADIUS * TRACK_RADIUS
+        ignore: if pet.gaze.ignore_timer > 0.0 { pet.gaze.ignore_kind } else { .Scan }
+        px: p.x
+        py: p.y - 15.0
+    }
+    if sense.has_friend {
+        offer_cue(mut s, .Creature, sense.friend_x, sense.friend_y - 12.0, 330.0 * rs, 1.0)
+    }
+    for m in items.moths {
+        offer_cue(mut s, .Moth, m.x, m.y, 235.0 * rs, 0.68)
+    }
+    for b in items.balls {
+        let moving = rw_core.absf(b.vx) + rw_core.absf(b.vy) > 40.0
+        offer_cue(mut s, .Toy, b.x, b.y, 300.0 * rs, if moving { 0.98 } else { 0.56 })
+    }
+    for f in items.feathers {
+        offer_cue(mut s, .Toy, f.x, f.y, 260.0 * rs, if f.on_ground { 0.48 } else { 0.89 })
+    }
+    for pile in items.piles {
+        if pile.scatter <= 0.0 { offer_cue(mut s, .Rustle, pile.x, pile.y, 200.0 * rs, 0.58) }
+    }
+    for b in items.berries {
+        if !b.abyssal { offer_cue(mut s, .Food, b.x, b.y, 220.0 * rs, 0.83) }
+    }
+    for t in items.treats { offer_cue(mut s, .Food, t.x, t.y, 240.0 * rs, 0.95) }
+    for f in items.forage { offer_cue(mut s, .Food, f.x, f.y, 170.0 * rs, 0.6) }
+    let warmth = if sense.is_night || sense.is_wet { 0.74 } else { 0.5 }
+    for f in items.fires { offer_cue(mut s, .Warm, f.x, f.y - 18.0, 210.0 * rs, warmth) }
+    for l in items.lanterns { offer_cue(mut s, .Warm, l.x, l.y - 16.0, 210.0 * rs, warmth) }
+    s
+}
+
+priv fn scan(mut gaze: Gaze, mut rng: rw_core.Rng, p: rw_player.Player) {
+    let moving = rw_core.absf(p.vx) > 20.0
+    let roll = rw_core.rng_f32(mut rng)
+    let back = roll < (if moving { 0.18 } else { 0.33 })
+    let side = if back { -p.facing } else { p.facing }
+    let vertical = if moving {
+        rw_core.rng_range(mut rng, -0.2, 0.12)
+    } else if roll > 0.74 {
+        -0.68
+    } else if roll > 0.55 {
+        0.48
+    } else {
+        0.0
+    }
+    let ahead = if moving && back {
+        rw_core.rng_range(mut rng, 0.55, 0.9)
+    } else if moving {
+        rw_core.rng_range(mut rng, 0.62, 0.96)
+    } else {
+        rw_core.rng_range(mut rng, 0.48, 0.94)
+    }
+    gaze.cue = GazeCue { kind: .Scan, x: side * ahead, y: vertical + rw_core.rng_range(mut rng, -0.14, 0.14) }
+    gaze.hold = if moving && back { 0.38 } else if moving { rw_core.rng_range(mut rng, 0.8, 1.5) } else { rw_core.rng_range(mut rng, 1.1, 2.3) }
+    gaze.lock = 0.32
+}
+
+priv fn choose_gaze(pet: Pet, mut gaze: Gaze, mut rng: rw_core.Rng, p: rw_player.Player, items: rw_content.Items, sense: PetSense) {
+    if pet.state == .Sleep || pet.state == .Shocked {
+        gaze.cue = GazeCue { kind: .Scan, x: 0.1 * p.facing, y: 0.35 }
+        gaze.hold = 0.0
+        gaze.lock = 0.0
+        return
+    }
+    if pet.state == .Gap || pet.state == .JumpAcross || pet.state == .Pounce {
+        let x = if pet.state == .Pounce { pet.target_x } else if pet.state == .Gap { p.x + pet.state_dir * 64.0 } else { pet.target_px + pet.target_pw * 0.5 }
+        let y = if pet.state == .Pounce { pet.target_y } else if pet.state == .Gap { p.y + 48.0 } else { pet.target_py }
+        gaze.cue = GazeCue { kind: .Path, x, y }
+        gaze.hold = 0.0
+        gaze.lock = 0.0
+        return
+    }
+    let s = sights(pet, p, items, sense)
+    if gaze.cue.kind != .Scan && gaze.cue.kind != .Path {
+        if gaze.hold <= 0.0 || s.tracked.kind == .Scan {
+            gaze.ignore_kind = gaze.cue.kind
+            gaze.ignore_timer = REST_TIME
+            scan(mut gaze, mut rng, p)
+            return
+        }
+        if gaze.lock > 0.0 || s.best.score < s.tracked.score + SWITCH_MARGIN {
+            gaze.cue = s.tracked
+            return
+        }
+    }
+    if gaze.lock <= 0.0 && s.best.kind != .Scan && (gaze.hold <= 0.0 || s.best.score >= 0.55) {
+        gaze.cue = s.best
+        gaze.lock = 0.52
+        gaze.hold = if lead_user_owns(pet) && rw_core.absf(p.vx) > 80.0 {
+            rw_core.rng_range(mut rng, 0.62, 0.95)
+        } else if rw_core.absf(p.vx) > 80.0 {
+            rw_core.rng_range(mut rng, 0.75, 1.25)
+        } else {
+            rw_core.rng_range(mut rng, 1.5, 2.5)
+        }
+    } else if gaze.hold <= 0.0 {
+        scan(mut gaze, mut rng, p)
+    }
+}
+
+pub fn update_gaze(mut pet: Pet, mut p: rw_player.Player, dt: f32, items: rw_content.Items, sense: PetSense, mut cues: rw_content.CueList) {
+    if rw_core.absf(p.vx) > 15.0 { p.facing = rw_core.signf(p.vx) }
+    pet.gaze.ignore_timer = rw_core.maxf(0.0, pet.gaze.ignore_timer - dt)
+    let gaze = pet.gaze
+    let rng = pet.rng_attention
+    let mut_gaze = gaze
+    mut_gaze.hold = rw_core.maxf(0.0, mut_gaze.hold - dt)
+    mut_gaze.lock = rw_core.maxf(0.0, mut_gaze.lock - dt)
+    mut_gaze.turn_cool = rw_core.maxf(0.0, mut_gaze.turn_cool - dt)
+    choose_gaze(pet, mut mut_gaze, mut rng, p, items, sense)
+    let mut_gx = mut_gaze.cue.x
+    let mut_gy = mut_gaze.cue.y
+    if mut_gaze.cue.kind != .Scan {
+        let dx = mut_gx - p.x
+        let dy = mut_gy - (p.y - 15.0)
+        let len = std.f32.max(18.0, std.f32.sqrt(dx * dx + dy * dy))
+        mut_gx = dx / len
+        mut_gy = dy / len
+    }
+    if mut_gaze.turn_cool <= 0.0 && mut_gx * mut_gaze.look_x < -0.26 {
+        rw_content.cue_push(mut cues, .PetTurn)
+        mut_gaze.turn_cool = 0.9
+    }
+    let k = rw_core.clamp01(dt * 9.0)
+    mut_gaze.look_x += (mut_gx - mut_gaze.look_x) * k
+    mut_gaze.look_y += (mut_gy - mut_gaze.look_y) * k
+    pet.gaze = mut_gaze
+    pet.rng_attention = rng
+    p.look_x = mut_gaze.look_x
+    p.look_y = mut_gaze.look_y
+}

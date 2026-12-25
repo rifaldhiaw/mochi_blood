@@ -1,0 +1,194 @@
+// owns: sky drawing: gradient sky, stars, sun/moon glow, cumulus cloud banks, birds, biome backdrop dispatch, edge ridge crest
+// reads: rw_content palette/biomes looks, rw_player camera, time, presence
+// writes: CmdBuf passed `mut`
+// invariants: all backdrop details are hash-seeded and culled to the view; no allocations; presence thins details near band edges
+namespace rw_render
+
+pub const SKY_W: f32 = 960.0
+pub const SKY_H: f32 = 600.0
+
+pub fn draw_sky(mut c: CmdBuf, pal: rw_content.Palette, biome: rw_content.Biome, presence: f32, cam: rw_player.Camera, time: f32) {
+    rw_render.grad_rect(mut c, 0.0, 0.0, SKY_W, SKY_H, pal.sky_top, pal.sky)
+    let mist = rw_core.mix(rw_core.rgb(0.31, 0.37, 0.70), rw_core.rgb(1.0, 0.94, 0.79), pal.ambient)
+    let horizon = rw_core.mix(pal.sky, mist, 0.46)
+    rw_render.grad_rect(mut c, 0.0, 0.0, SKY_W, 396.0, rw_core.with_a(horizon, 0.0), horizon)
+    rw_render.rect(mut c, 0.0, 396.0, SKY_W, 204.0, horizon)
+    rw_render.draw_backdrop_under(mut c, pal, biome, presence, time)
+    draw_stars(mut c, pal, biome, time)
+    draw_sun_moon(mut c, pal, biome)
+    draw_clouds(mut c, pal, biome, presence, time)
+    draw_birds(mut c, pal, biome, presence, time)
+    rw_render.draw_backdrop(mut c, pal, biome, presence, cam.x, cam.y, time)
+}
+
+priv fn draw_stars(mut c: CmdBuf, pal: rw_content.Palette, biome: rw_content.Biome, time: f32) {
+    if pal.star <= 0.001 { return }
+    let big_biome = biome == .Shore || biome == .Aurora
+    let base_size: f32 = if big_biome { 1.25 } else { 0.9 }
+    for i in 0..180u64 {
+        let seed = rw_core.mix64(i * 7919u64 + 17u64)
+        let sx = rw_core.hash01(seed) * SKY_W
+        let sy = rw_core.hash01(seed + 1u64) * SKY_H
+        let pulse = 0.6 + 0.4 * std.f32.sin(time * 2.0 + i.to_f32())
+        let alpha = rw_core.clamp01(pal.star * pulse * 0.82)
+        let size = if i % 10u64 == 0u64 { base_size * 1.6 } else { base_size }
+        rw_render.circle(mut c, sx, sy, size, rw_core.rgba(1.0, 1.0, 1.0, alpha))
+        if i % 23u64 == 0u64 {
+            rw_render.glow(mut c, sx, sy, size * 11.0, rw_core.rgba(0.85, 0.92, 1.0, alpha * 0.32))
+            rw_render.line(mut c, sx - 3.0, sy, sx + 3.0, sy, 0.9, rw_core.rgba(0.94, 0.95, 1.0, alpha))
+            rw_render.line(mut c, sx, sy - 4.5, sx, sy + 4.5, 0.9, rw_core.rgba(0.94, 0.95, 1.0, alpha))
+        }
+    }
+    // Deterministic meteor every ~16s.
+    let cycle = 16.0
+    let cyc = time / cycle
+    let slot = std.f32.floor(cyc).to_u64()
+    let ph = cyc - std.f32.floor(cyc)
+    let dur = 0.8 / cycle
+    if ph < dur {
+        let t = ph / dur
+        let ang = 0.3 + rw_core.hash01(slot * 37u64 + 9u64) * 1.1
+        let sx = SKY_W * 0.7
+        let sy = SKY_H * 0.15
+        let tail_len = 100.0 * rw_core.clampf(t, 0.05, 1.0)
+        let x0 = sx + std.f32.cos(ang) * tail_len * t
+        let y0 = sy + std.f32.sin(ang) * tail_len * t
+        let x1 = sx + std.f32.cos(ang) * tail_len
+        let y1 = sy + std.f32.sin(ang) * tail_len
+        rw_render.line(mut c, x0, y0, x1, y1, 2.0, rw_core.rgba(1.0, 1.0, 1.0, pal.star * 0.85))
+        rw_render.circle(mut c, x1, y1, 2.2, rw_core.rgba(1.0, 1.0, 1.0, pal.star * 0.95))
+    }
+}
+
+priv fn draw_sun_moon(mut c: CmdBuf, pal: rw_content.Palette, biome: rw_content.Biome) {
+    let lx = pal.sun_x * SKY_W
+    let ly = pal.sun_y * (SKY_H * 0.45)
+    let li = pal.light
+    if pal.is_day {
+        let haze = pal.haze
+        if haze > 0.0 {
+            rw_render.glow(mut c, lx, ly, 400.0, rw_core.rgba(1.0, 0.510, 0.263, 0.12 * haze * li))
+            rw_render.glow(mut c, lx, ly, 220.0, rw_core.rgba(1.0, 0.702, 0.278, 0.20 * haze * li))
+            rw_render.ring(mut c, lx, ly, 140.0, 24.0, rw_core.rgba(1.0, 0.8, 0.667, 0.12 * haze * li))
+        }
+        let outer = rw_core.mix(rw_core.rgb(1.0, 0.973, 0.878), rw_core.rgb(1.0, 0.702, 0.400), haze)
+        rw_render.glow(mut c, lx, ly, 92.0, rw_core.rgba(outer.r, outer.g, outer.b, 0.26 * li))
+        let inner = rw_core.mix(rw_core.rgb(1.0, 0.941, 0.753), rw_core.rgb(1.0, 0.820, 0.600), haze)
+        rw_render.glow(mut c, lx, ly, 48.0, rw_core.rgba(inner.r, inner.g, inner.b, 0.48 * li))
+        let core = rw_core.mix(rw_core.rgb(1.0, 0.984, 0.941), rw_core.rgb(1.0, 0.953, 0.878), haze)
+        rw_render.circle(mut c, lx, ly, 26.0, rw_core.rgba(core.r, core.g, core.b, 0.96 * li))
+        rw_render.glow(mut c, lx, ly, 192.0, rw_core.rgba(1.0, 0.92, 0.71, 0.30 * li))
+        rw_render.circle(mut c, lx, ly, 33.0, rw_core.rgba(1.0, 0.97, 0.82, 0.14 * li))
+    } else {
+        let moon_a = if biome == .Aurora { 1.0 } else { 0.92 }
+        rw_render.glow(mut c, lx, ly, 126.0, rw_core.rgba(0.60, 0.76, 1.0, 0.29 * li))
+        rw_render.glow(mut c, lx, ly, 49.0, rw_core.rgba(1.0, 0.90, 0.71, 0.22 * li))
+        rw_render.circle(mut c, lx, ly, 22.0, rw_core.rgba(1.0, 0.96, 0.80, moon_a))
+        rw_render.circle(mut c, lx - 8.0, ly + 6.0, 6.0, rw_core.rgba(0.88, 0.67, 0.58, 0.18))
+        rw_render.circle(mut c, lx + 6.0, ly + 12.0, 3.6, rw_core.rgba(0.88, 0.67, 0.58, 0.15))
+        rw_render.circle(mut c, lx - 13.0, ly - 5.0, 2.8, rw_core.rgba(0.88, 0.67, 0.58, 0.18))
+    }
+}
+
+priv fn wrap_cloud(v: f32, span: f32) -> f32 {
+    let m = v - std.f32.floor(v / span) * span
+    m
+}
+
+priv fn draw_clouds(mut c: CmdBuf, pal: rw_content.Palette, biome: rw_content.Biome, presence: f32, time: f32) {
+    let look = rw_content.look_for(biome)
+    let p = pal.progress
+    let day = rw_core.clamp01((pal.ambient - 0.18) / 0.70)
+    let warmth = rw_core.clamp01(1.0 - std.f32.min(rw_core.absf(p - 0.27), rw_core.absf(p - 0.73)) * 7.5)
+    let pearl = rw_core.mix(rw_core.rgb(0.61, 0.67, 0.95), rw_core.rgb(1.0, 1.0, 0.99), day)
+    let lit = rw_core.mix(pearl, rw_core.rgb(1.0, 0.75, 0.54), warmth)
+    let shade = rw_core.mix(pal.sky_top, rw_core.rgb(0.74, 0.82, 0.98), day * 0.68)
+    let strength = (0.26 + day * 0.67 + warmth * 0.10) * (0.40 + 0.60 * look.cloud_boost) * rw_core.clamp01(presence)
+    if strength <= 0.01 { return }
+    for i in 0..7u64 {
+        let seed = rw_core.mix64(i * 131u64 + 41u64)
+        let lane = i.to_f32() / 7.0
+        let speed = 0.003 + rw_core.hash01(seed + 5u64) * 0.003
+        let u = wrap_cloud(lane * 1.4 - 0.06 + 0.2 + time * speed, 1.4) - 0.2
+        let cx = u * SKY_W
+        let scale = rw_core.hash_range(seed, 0.74, 1.16) * 0.60
+        let w = 460.0 * scale
+        if cx + w * 0.6 < 0.0 || cx - w * 0.6 > SKY_W { continue }
+        let cy = rw_core.hash_range(seed + 1u64, 0.46, 0.57) * SKY_H
+        let h = w * rw_core.hash_range(seed + 2u64, 0.10, 0.23)
+        let alpha = strength * 0.57
+        let shape = (i % 3u64).to_u8()
+        emit_cloud_bank(mut c, cx, cy, w, h, lit, shade, alpha, shape)
+    }
+    for i in 0..7u64 {
+        let seed = rw_core.mix64(i * 173u64 + 97u64)
+        let lane = i.to_f32() / 7.0 + 0.02
+        let speed = 0.005 + rw_core.hash01(seed + 5u64) * 0.004
+        let u = wrap_cloud(lane * 1.4 + 0.2 + time * speed, 1.4) - 0.2
+        let cx = u * SKY_W
+        let scale = rw_core.hash_range(seed, 0.74, 1.16)
+        let w = 278.0 * scale
+        if cx + w * 0.6 < 0.0 || cx - w * 0.6 > SKY_W { continue }
+        let puffy = i % 2u64 == 0u64
+        let aspect = if puffy { rw_core.hash_range(seed + 1u64, 0.23, 0.36) } else { rw_core.hash_range(seed + 1u64, 0.07, 0.16) }
+        let cy = if puffy { rw_core.hash_range(seed + 2u64, 0.31, 0.43) } else { rw_core.hash_range(seed + 2u64, 0.13, 0.22) } * SKY_H
+        let h = w * aspect
+        let alpha = strength * (if aspect < 0.2 { 0.63 } else { 1.0 })
+        emit_cloud_bank(mut c, cx, cy, w, h, lit, shade, alpha, ((i + 1u64) % 3u64).to_u8())
+    }
+}
+
+priv fn emit_cloud_bank(mut c: CmdBuf, cx: f32, cy: f32, w: f32, h: f32, lit: rw_core.Color, shade: rw_core.Color, alpha: f32, shape: u8) {
+    rw_render.cloud(mut c, cx, cy, w, h, rw_core.with_a(lit, alpha), rw_core.with_a(shade, alpha), shape)
+    if h > 26.0 {
+        rw_render.ellipse(mut c, cx - w * 0.31, cy + 4.0, w * 0.24, 1.1, rw_core.with_a(lit, alpha * 0.57))
+        rw_render.ellipse(mut c, cx + w * 0.25, cy + 8.0, w * 0.12, 0.85, rw_core.with_a(lit, alpha * 0.49))
+    }
+}
+
+priv fn draw_birds(mut c: CmdBuf, pal: rw_content.Palette, biome: rw_content.Biome, presence: f32, time: f32) {
+    let p = pal.progress
+    let bird_base = if p >= 0.22 && p < 0.30 { (p - 0.22) / 0.08 }
+        else if p >= 0.30 && p < 0.70 { 1.0 }
+        else if p >= 0.70 && p < 0.78 { 1.0 - (p - 0.70) / 0.08 }
+        else { 0.0 }
+    let vis = if biome == .Aurora { 0.0 } else if biome == .Shore { 0.72 } else { 0.80 }
+    let alpha = bird_base * vis * rw_core.clamp01(presence)
+    if alpha <= 0.01 { return }
+    let col = if biome == .Shore { rw_core.mix(rw_core.rgb(1.0, 1.0, 1.0), pal.sky, 0.18) } else { pal.tint }
+    for i in 0..6u64 {
+        let seed = rw_core.mix64(i * 311u64 + 7u64)
+        let nx = wrap_cloud(rw_core.hash01(seed) + time * rw_core.hash_range(seed + 1u64, 0.012, 0.03), 1.2) - 0.1
+        let ny = 0.12 + rw_core.hash01(seed + 2u64) * 0.32 + std.f32.sin(time * 0.3 + i.to_f32()) * 0.02
+        let cx = nx * SKY_W
+        let cy = ny * SKY_H
+        let sc = rw_core.hash_range(seed + 3u64, 0.5, 1.0)
+        let flap = std.f32.sin(time * rw_core.hash_range(seed + 4u64, 5.0, 11.0) + rw_core.hash01(seed + 5u64) * 6.283)
+        let wing_span = 12.0 * sc
+        let wing_h = 6.0 * sc * flap
+        let c2 = rw_core.with_a(col, alpha)
+        rw_render.quad(mut c, cx - wing_span, cy - wing_h, cx - wing_span * 0.5, cy, cx, cy + 2.0 * sc, 2.0, c2)
+        rw_render.quad(mut c, cx, cy + 2.0 * sc, cx + wing_span * 0.5, cy, cx + wing_span, cy - wing_h, 2.0, c2)
+    }
+}
+
+// Terrain ridge that hides the band edge and the backdrop swap while crossing.
+pub fn draw_ridge_crest(mut c: CmdBuf, pal: rw_content.Palette, player_x: f32, cam: rw_player.Camera) {
+    let edge = rw_content.nearest_edge(player_x)
+    if edge.crest <= 0.001 { return }
+    let e = edge.crest * edge.crest * (3.0 - 2.0 * edge.crest)
+    let cx = rw_player.cam_to_stage_x(cam, edge.x)
+    let bottom = SKY_H + 60.0
+    let peak = (SKY_H * 0.60 + 60.0) * e
+    let half_w = SKY_W * 0.95 + 320.0 * e
+    let white = rw_core.rgb(1.0, 1.0, 1.0)
+    let back = rw_core.mix(pal.terrain, pal.sky, 0.36)
+    let body = rw_core.mix(pal.terrain, pal.deep, 0.30)
+    let rim = rw_core.mix(pal.terrain, white, 0.16)
+    rw_render.ellipse(mut c, cx + SKY_W * 0.18, bottom, half_w * 1.06, peak * 1.14, back)
+    rw_render.ellipse(mut c, cx - SKY_W * 0.34, bottom, half_w * 0.74, peak * 0.80, back)
+    rw_render.ellipse(mut c, cx, bottom, half_w, peak, rim)
+    rw_render.ellipse(mut c, cx, bottom + 5.0, half_w, peak, body)
+    rw_render.ellipse(mut c, cx + half_w * 0.52, bottom, half_w * 0.58, peak * 0.66, rim)
+    rw_render.ellipse(mut c, cx + half_w * 0.52, bottom + 5.0, half_w * 0.58, peak * 0.66, body)
+}

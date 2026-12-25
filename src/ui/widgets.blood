@@ -1,0 +1,259 @@
+// owns: shared HUD widgets: frosted glass plates, bars, pills, zero-alloc number text, focus ring, tray geometry
+// reads: rw_ui.Theme, rw_render.CmdBuf
+// writes: CmdBuf passed `mut`; region registration via rw_ui Regions
+// invariants: every widget emits only existing draw ops; numbers are drawn digit by digit (no string allocation)
+namespace rw_ui
+
+pub const DIGITS: [str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+priv fn glass_plate_scaled(mut c: rw_render.CmdBuf, r: rw_core.Rect, radius: f32, t: Theme, alpha: f32, fill_scale: f32) {
+    let rad = rw_core.minf(radius, rw_core.minf(r.w, r.h) * 0.5)
+    rw_render.round_rect(mut c, r.x, r.y, r.w, r.h, rad, rw_core.fade(t.plate, alpha * fill_scale))
+    rw_render.round_stroke(mut c, r.x, r.y, r.w, r.h, rad, 1.0, rw_core.fade(t.rim, alpha))
+    let sr = rw_core.minf(rad * 0.92, rw_core.minf(r.w, r.h) * 0.5)
+    rw_render.quad(mut c, r.x + sr, r.y + 1.4, r.x + 1.4, r.y + 1.4, r.x + 1.4, r.y + sr, 1.5, rw_core.fade(t.spec, alpha))
+    rw_render.line(mut c, r.x + sr + 4.0, r.y + 1.15, r.x + r.w - sr - 4.0, r.y + 1.15, 1.0, rw_core.fade(t.spec, alpha * 0.55))
+    let inner_r = rw_core.maxf(rad - 2.0, 1.0)
+    rw_render.round_stroke(mut c, r.x + 2.2, r.y + 2.2, r.w - 4.4, r.h - 4.4, inner_r, 1.0, rw_core.fade(t.spec, alpha * 0.16))
+}
+
+pub fn glass_plate(mut c: rw_render.CmdBuf, r: rw_core.Rect, radius: f32, t: Theme, alpha: f32) {
+    glass_plate_scaled(mut c, r, radius, t, alpha, 1.0)
+}
+
+// Tray panels use a thinner glass fill so the world stays visible through them.
+pub fn panel_glass(mut c: rw_render.CmdBuf, r: rw_core.Rect, radius: f32, t: Theme, alpha: f32) {
+    glass_plate_scaled(mut c, r, radius, t, alpha, 0.70)
+}
+
+pub fn pill(mut c: rw_render.CmdBuf, r: rw_core.Rect, fill: rw_core.Color, rim: rw_core.Color) {
+    let rad = rw_core.minf(r.h * 0.5, r.w * 0.5)
+    rw_render.round_rect(mut c, r.x, r.y, r.w, r.h, rad, fill)
+    rw_render.round_stroke(mut c, r.x, r.y, r.w, r.h, rad, 1.0, rim)
+}
+
+pub fn bar(mut c: rw_render.CmdBuf, x: f32, y: f32, w: f32, h: f32, frac: f32, fill: rw_core.Color, bg: rw_core.Color) {
+    rw_render.round_rect(mut c, x, y, w, h, h * 0.5, bg)
+    let fw = w * rw_core.clamp01(frac)
+    if fw > 2.0 {
+        rw_render.round_rect(mut c, x, y, fw, h, h * 0.5, fill)
+    }
+}
+
+// Zero-alloc number rendering: emits one text op per digit using the static digit table.
+pub fn text_num(mut c: rw_render.CmdBuf, x: f32, y: f32, size: f32, weight: u8, col: rw_core.Color, value: u64, align: u8) {
+    let mut_n = value
+    let mut_digits: u64 = 1u64
+    while mut_n >= 10u64 {
+        mut_n /= 10u64
+        mut_digits += 1u64
+    }
+    let dw = size * 0.58
+    let total = dw * mut_digits.to_f32()
+    let mut_x0 = if align == 1u8 { x - total * 0.5 } else if align == 2u8 { x - total } else { x }
+    let mut_div: u64 = 1u64
+    for _ in 1..mut_digits { mut_div *= 10u64 }
+    let mut_rem = value
+    for i in 0..mut_digits {
+        let d = mut_rem / mut_div
+        mut_rem = mut_rem % mut_div
+        if mut_div > 1u64 { mut_div /= 10u64 }
+        rw_render.text(mut c, mut_x0, y, size, weight, col, DIGITS[d], 0u8)
+        mut_x0 += dw
+        let _ = i
+    }
+}
+
+priv fn char_factor(ch: u8) -> f32 {
+    if ch == 32u8 { 0.253 }
+    else if ch == 95u8 { 0.452 }
+    else if ch == 45u8 { 0.477 }
+    else if ch == 44u8 { 0.302 }
+    else if ch == 59u8 { 0.302 }
+    else if ch == 58u8 { 0.302 }
+    else if ch == 33u8 { 0.314 }
+    else if ch == 46u8 { 0.302 }
+    else if ch == 40u8 { 0.370 }
+    else if ch == 41u8 { 0.370 }
+    else if ch == 124u8 { 0.370 }
+    else if ch == 39u8 { 0.250 }
+    else if ch == 47u8 { 0.430 }
+    else if ch == 43u8 { 0.620 }
+    else if ch == 63u8 { 0.550 }
+    else if ch == 42u8 { 0.500 }
+    else if ch == 48u8 { 0.654 }
+    else if ch == 49u8 { 0.491 }
+    else if ch == 50u8 { 0.614 }
+    else if ch == 51u8 { 0.640 }
+    else if ch == 52u8 { 0.652 }
+    else if ch == 53u8 { 0.633 }
+    else if ch == 54u8 { 0.646 }
+    else if ch == 55u8 { 0.595 }
+    else if ch == 56u8 { 0.647 }
+    else if ch == 57u8 { 0.646 }
+    else if ch == 97u8 { 0.550 }
+    else if ch == 65u8 { 0.679 }
+    else if ch == 98u8 { 0.602 }
+    else if ch == 66u8 { 0.652 }
+    else if ch == 99u8 { 0.549 }
+    else if ch == 67u8 { 0.734 }
+    else if ch == 100u8 { 0.602 }
+    else if ch == 68u8 { 0.726 }
+    else if ch == 101u8 { 0.560 }
+    else if ch == 69u8 { 0.600 }
+    else if ch == 102u8 { 0.352 }
+    else if ch == 70u8 { 0.576 }
+    else if ch == 103u8 { 0.597 }
+    else if ch == 71u8 { 0.754 }
+    else if ch == 104u8 { 0.587 }
+    else if ch == 72u8 { 0.747 }
+    else if ch == 105u8 { 0.252 }
+    else if ch == 73u8 { 0.272 }
+    else if ch == 106u8 { 0.252 }
+    else if ch == 74u8 { 0.543 }
+    else if ch == 107u8 { 0.533 }
+    else if ch == 75u8 { 0.663 }
+    else if ch == 108u8 { 0.252 }
+    else if ch == 76u8 { 0.572 }
+    else if ch == 109u8 { 0.851 }
+    else if ch == 77u8 { 0.879 }
+    else if ch == 110u8 { 0.575 }
+    else if ch == 78u8 { 0.747 }
+    else if ch == 111u8 { 0.579 }
+    else if ch == 79u8 { 0.779 }
+    else if ch == 112u8 { 0.597 }
+    else if ch == 80u8 { 0.625 }
+    else if ch == 113u8 { 0.597 }
+    else if ch == 81u8 { 0.779 }
+    else if ch == 114u8 { 0.356 }
+    else if ch == 82u8 { 0.647 }
+    else if ch == 115u8 { 0.513 }
+    else if ch == 83u8 { 0.642 }
+    else if ch == 116u8 { 0.349 }
+    else if ch == 84u8 { 0.629 }
+    else if ch == 117u8 { 0.575 }
+    else if ch == 85u8 { 0.744 }
+    else if ch == 118u8 { 0.531 }
+    else if ch == 86u8 { 0.679 }
+    else if ch == 119u8 { 0.763 }
+    else if ch == 87u8 { 0.972 }
+    else if ch == 120u8 { 0.517 }
+    else if ch == 88u8 { 0.683 }
+    else if ch == 121u8 { 0.534 }
+    else if ch == 89u8 { 0.660 }
+    else if ch == 122u8 { 0.516 }
+    else if ch == 90u8 { 0.665 }
+    else { 0.555 }
+}
+
+priv fn size_stretch(size: f32) -> f32 {
+    if size <= 10.0 { 1.018 }
+    else if size <= 12.0 { 1.018 - (size - 10.0) * 0.0125 }
+    else if size <= 14.0 { 0.993 - (size - 12.0) * 0.0115 }
+    else if size <= 16.0 { 0.970 - (size - 14.0) * 0.0095 }
+    else if size <= 18.0 { 0.951 - (size - 16.0) * 0.0055 }
+    else if size <= 21.0 { 0.940 - (size - 18.0) * 0.00233 }
+    else { 0.933 - (size - 21.0) * 0.002 }
+}
+
+priv fn weight_factor(weight: u8) -> f32 {
+    if weight == 3u8 { 1.075 }
+    else if weight == 2u8 { 1.050 }
+    else if weight == 1u8 { 1.025 }
+    else { 1.0 }
+}
+
+// Calibrated advance width matching the rounded UI font stack (rain_world table).
+pub fn text_width(s: str, size: f32, weight: u8) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..s.len() {
+        w += char_factor(s.byte(i)) * size
+    }
+    w * size_stretch(size) * weight_factor(weight)
+}
+
+pub fn text_width_approx(s: str, size: f32) -> f32 {
+    text_width(s, size, 1u8)
+}
+
+pub fn track_col(t: Theme) -> rw_core.Color {
+    rw_core.mix(rw_core.rgb(0.040, 0.034, 0.072), rw_core.rgb(0.235, 0.265, 0.375), t.day)
+}
+
+pub fn track_alpha(t: Theme) -> f32 {
+    rw_core.lerpf(0.62, 0.22, t.day)
+}
+
+pub fn num_width(value: u64, size: f32) -> f32 {
+    let mut_n = value
+    let mut_d: u64 = 1u64
+    while mut_n >= 10u64 {
+        mut_n /= 10u64
+        mut_d += 1u64
+    }
+    mut_d.to_f32() * size * 0.58
+}
+
+pub fn focus_ring(mut c: rw_render.CmdBuf, r: rw_core.Rect, t: Theme) {
+    rw_render.round_stroke(mut c, r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0, 12.0, 2.0, t.gold)
+}
+
+priv fn tray_fit(view: rw_core.Rect, want_w: f32, want_h: f32) -> rw_core.Rect {
+    let w = rw_core.minf(want_w, view.w - 16.0)
+    let h = rw_core.minf(want_h, view.h - 16.0)
+    rw_core.rect(view.x + view.w * 0.5 - w * 0.5, view.y + view.h - h - 16.0, w, h)
+}
+
+pub fn tray_rect(view: rw_core.Rect) -> rw_core.Rect {
+    tray_fit(view, 560.0, 170.0)
+}
+
+// Bottom tray geometry per panel, matching the compact rain_world trays.
+pub fn panel_tray_rect(view: rw_core.Rect, panel: Panel) -> rw_core.Rect {
+    match panel {
+        .Items => tray_fit(view, 364.0, 86.0),
+        .Biomes => tray_fit(view, 298.0, 108.0),
+        .Journal => tray_fit(view, 404.0, 214.0),
+        .Sound => tray_fit(view, 304.0, 212.0),
+        .Time => tray_fit(view, 304.0, 148.0),
+        .Hints => tray_fit(view, 460.0, 196.0),
+        .Goals => tray_fit(view, 440.0, 250.0),
+        .None => tray_fit(view, 364.0, 86.0),
+    }
+}
+
+pub fn goal_tray_rect(view: rw_core.Rect, card: rw_core.Rect) -> rw_core.Rect {
+    let w = rw_core.minf(420.0, view.x + view.w - card.x - 14.0)
+    let h = rw_core.minf(250.0, view.y + view.h - card.y - 16.0)
+    rw_core.rect(card.x, card.y, w, h)
+}
+
+pub fn dock_button_rect(view: rw_core.Rect, index: u64) -> rw_core.Rect {
+    let right = view.x + view.w - 14.0
+    let pill_x = right - 218.0
+    rw_core.rect(pill_x + 6.0 + index.to_f32() * 43.0, view.y + 84.0, 34.0, 34.0)
+}
+
+pub fn item_slot_rect(tray: rw_core.Rect, index: u64) -> rw_core.Rect {
+    let pad: f32 = 14.0
+    let gap: f32 = 6.0
+    let w = (tray.w - pad * 2.0 - gap * 5.0) / 6.0
+    rw_core.rect(tray.x + pad + index.to_f32() * (w + gap), tray.y + 4.0, w, tray.h - 8.0)
+}
+
+pub fn biome_slot_rect(tray: rw_core.Rect, index: u64) -> rw_core.Rect {
+    let pad: f32 = 14.0
+    let w = (tray.w - pad * 2.0) / 5.0
+    rw_core.rect(tray.x + pad + index.to_f32() * w, tray.y + 7.0, w, 74.0)
+}
+
+pub fn sound_row_rect(tray: rw_core.Rect, index: u64) -> rw_core.Rect {
+    rw_core.rect(tray.x + 14.0, tray.y + 14.0 + index.to_f32() * 64.0, tray.w - 28.0, 56.0)
+}
+
+pub fn time_speed_rect(tray: rw_core.Rect, index: u64) -> rw_core.Rect {
+    let c = rw_core.rect(tray.x + 14.0, tray.y + 76.0, tray.w - 28.0, 58.0)
+    let gap: f32 = 6.0
+    let bw = (c.w - 24.0 - gap * 3.0) / 4.0
+    rw_core.rect(c.x + 12.0 + index.to_f32() * (bw + gap), c.y + 28.0, bw, 24.0)
+}

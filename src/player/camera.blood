@@ -1,0 +1,49 @@
+// owns: camera follow (smooth x/y, look-ahead, reduced-motion sway) and stage<->world coordinate mapping
+// reads: Player kinematics, watch mode flag, clock time, reduced motion flag
+// writes: Camera passed `mut`
+// invariants: camera converges to the ground line; reduced motion zeroes sway; stage<->world round-trips exactly
+namespace rw_player
+
+pub const CAM_SKY_OFFSET: f32 = 150.0
+pub const STAGE_W: f32 = 960.0
+pub const STAGE_H: f32 = 600.0
+
+@derive(Copy)
+pub struct Camera {
+    x: f32
+    y: f32
+    smooth_x: f32
+    smooth_y: f32
+}
+
+pub fn camera_new(px: f32, py: f32) -> Camera {
+    Camera { x: px, y: py, smooth_x: px, smooth_y: py }
+}
+
+pub fn camera_snap(mut c: Camera, px: f32, py: f32) {
+    c.x = px
+    c.y = py
+    c.smooth_x = px
+    c.smooth_y = py
+}
+
+pub fn camera_update(mut c: Camera, dt: f32, p: Player, ground_y: f32, watch: bool, time: f32, reduced_motion: bool) {
+    let speed_factor = rw_core.clampf(p.vx / MAX_SPEED, -1.0, 1.0)
+    let cam_lead = if watch { 70.0 } else { 110.0 }
+    let target_x = p.x + speed_factor * cam_lead
+    let target_y = ground_y - CAM_SKY_OFFSET
+    let follow = if watch { 2.6 } else { 3.5 }
+    let lerp_x = rw_core.clampf(follow * dt, 0.0, 1.0)
+    let lerp_y = rw_core.clampf(1.0 * dt, 0.0, 1.0)
+    c.smooth_x += (target_x - c.smooth_x) * lerp_x
+    c.smooth_y += (target_y - c.smooth_y) * lerp_y
+    let sway_x = if reduced_motion { 0.0 } else { std.f32.sin(time * 1.2) * 4.0 + std.f32.cos(time * 0.7) * 2.0 }
+    let sway_y = if reduced_motion { 0.0 } else { std.f32.cos(time * 1.5) * 3.0 + std.f32.sin(time * 0.5) * 1.5 }
+    c.x = c.smooth_x + sway_x
+    c.y = c.smooth_y + sway_y
+}
+
+pub fn cam_to_stage_x(c: Camera, wx: f32) -> f32 { wx - c.x + STAGE_W * 0.5 }
+pub fn cam_to_stage_y(c: Camera, wy: f32) -> f32 { wy - c.y + STAGE_H * 0.5 }
+pub fn stage_to_world_x(c: Camera, sx: f32) -> f32 { c.x + (sx - STAGE_W * 0.5) }
+pub fn stage_to_world_y(c: Camera, sy: f32) -> f32 { c.y + (sy - STAGE_H * 0.5) }

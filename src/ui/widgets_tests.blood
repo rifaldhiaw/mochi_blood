@@ -1,0 +1,36 @@
+// owns: checks for HUD geometry and zero-alloc number drawing
+// reads: rw_ui (widgets, theme), rw_render (cmd), rw_core
+// writes: nothing
+// invariants: tray slots stay inside their tray; number text emits one op per digit
+namespace rw_ui
+
+test "tray slots stay inside the tray and dock buttons stay on screen" {
+    let view = rw_core.rect(0.0, 0.0, 960.0, 600.0)
+    let tray = tray_rect(view)
+    assert tray.x >= 0.0 && tray.x + tray.w <= 960.0 && tray.y + tray.h <= 600.0
+    for i in 0..6u64 {
+        let slot = item_slot_rect(tray, i)
+        assert slot.x >= tray.x && slot.x + slot.w <= tray.x + tray.w + 0.01
+        assert slot.y >= tray.y && slot.y + slot.h <= tray.y + tray.h + 0.01
+    }
+    for i in 0..5u64 {
+        let b = dock_button_rect(view, i)
+        assert b.x >= 0.0 && b.x + b.w <= 960.0 && b.y > 60.0
+        assert biome_slot_rect(tray, i).x + biome_slot_rect(tray, i).w <= tray.x + tray.w + 0.01
+    }
+    for i in 0..2u64 {
+        let r = sound_row_rect(tray, i)
+        assert r.x >= tray.x && r.x + r.w <= tray.x + tray.w + 0.01
+        assert r.y >= tray.y && r.y + r.h <= tray.y + tray.h + 0.01
+    }
+}
+
+test "zero-alloc digit text emits one text op per digit" {
+    let c = rw_render.cmd_new(2048u64)
+    let t = theme_for(rw_content.palette_at(0.5))
+    text_num(mut c, 10.0, 20.0, 14.0, 2u8, t.ink, 1234u64, 0u8)
+    assert rw_render.cmd_count(c) == 4u64
+    rw_render.cmd_clear(mut c)
+    text_num(mut c, 10.0, 20.0, 14.0, 2u8, t.ink, 0u64, 1u8)
+    assert rw_render.cmd_count(c) == 1u64
+}

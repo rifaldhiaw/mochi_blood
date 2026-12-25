@@ -1,0 +1,33 @@
+// owns: pure checks for the home goal ladder
+// reads: rw_content (goals, strings)
+// writes: nothing
+// invariants: keeping wishes and filling the book only ever move up the ladder
+namespace rw_content
+
+test "home goals climb a ladder of kept wishes and keepsake-book entries" {
+    let g1 = goal_for(1u32)
+    let g2 = goal_for(2u32)
+    let g3 = goal_for(3u32)
+    assert g1.valid && g1.kind == GoalKind.KeepWishes && g1.target == 2u64 && g1.tier == 1u32
+    assert g2.valid && g2.kind == GoalKind.BookKeepsakes && g2.target == 3u64 && g2.tier == 2u32
+    assert g3.valid && g3.kind == GoalKind.KeepWishes && g3.target == 5u64 && g3.tier == 3u32
+    assert !goal_for(0u32).valid && !goal_for(4u32).valid
+    assert stage_of(0u32, 1u64) == 0u32
+    assert stage_of(1u32, 1u64) == 0u32
+    assert stage_of(2u32, 1u64) == 1u32
+    assert stage_of(2u32, 3u64) == 2u32
+    assert stage_of(4u32, 3u64) == 2u32
+    assert stage_of(5u32, 3u64) == 3u32
+    assert stage_of(5u32, 2u64) == 1u32
+    assert progress(1u32, 1u32, 1u64) == 1u64
+    assert progress(1u32, 9u32, 1u64) == 2u64
+    assert progress(2u32, 0u32, 2u64) == 2u64
+    assert progress(2u32, 0u32, 9u64) == 3u64
+    assert progress(3u32, 3u32, 9u64) == 3u64
+    assert progress(3u32, 9u32, 9u64) == 5u64
+    assert done(3u32) && !done(2u32)
+    assert tier_of(9u32) == 3u32
+    assert goal_title(1u32).len() > 0u64 && goal_reward(3u32).len() > 0u64
+    assert goal_card_title(2u32).len() > 0u64 && goal_card_title(2u32).len() < goal_title(2u32).len()
+    assert home_name(0u32).len() > 0u64 && home_name(3u32).len() > 0u64
+}

@@ -1,0 +1,27 @@
+// owns: pure checks for the sound cue catalog and cue lists
+// reads: rw_content (cues)
+// writes: nothing
+// invariants: cue codes are unique and match ALL_SFX order
+namespace rw_content
+
+test "every sound cue has a unique code and a sample name" {
+    assert ALL_SFX.len() == SFX_COUNT
+    for i in 0..ALL_SFX.len() {
+        let id = ALL_SFX[i]
+        assert sfx_code(id) == i.to_u32()
+        assert sfx_sample(id).len() > 0u64
+        assert sfx_gain(id) > 0.0 && sfx_gain(id) <= 1.0
+        for j in i + 1u64..ALL_SFX.len() {
+            assert ALL_SFX[j] != id
+        }
+    }
+}
+
+test "cue list keeps order and caps at capacity" {
+    let c = cues_empty()
+    cue_push(mut c, .Jump)
+    cue_push(mut c, .WishKept)
+    for _ in 0..10u64 { cue_push(mut c, .UiTap) }
+    assert c.n == 6u64
+    assert c.ids[0u64] == SfxId.Jump && c.ids[1u64] == SfxId.WishKept
+}

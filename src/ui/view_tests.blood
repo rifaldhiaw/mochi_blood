@@ -1,0 +1,48 @@
+// owns: pure checks for hit region resolution, focus cycling and the panel timeline
+// reads: rw_ui (view)
+// writes: nothing
+// invariants: topmost region wins; focus only lands on focusable regions; panels only switch through one timeline
+namespace rw_ui
+
+test "region hit testing picks the topmost region and misses outside" {
+    let r = regions_empty()
+    let a = regions_push(mut r, .DockItems, .OpenFromDock(.Items), rw_core.rect(10.0, 10.0, 50.0, 30.0), true)
+    let b = regions_push(mut r, .ItemSlot(.Ball), .SelectItem(.Ball), rw_core.rect(20.0, 20.0, 50.0, 30.0), true)
+    assert a == 0u64 && b == 1u64 && r.n == 2u64
+    assert regions_hit(r, 25.0, 25.0) == 1u64
+    assert regions_hit(r, 12.0, 12.0) == 0u64
+    assert regions_hit(r, 100.0, 100.0) == REGION_CAP
+    regions_clear(mut r)
+    assert r.n == 0u64 && regions_hit(r, 25.0, 25.0) == REGION_CAP
+}
+
+test "focus cycles only across focusable regions and wraps" {
+    let ui = ui_new()
+    let _ = regions_push(mut ui.regions, .MoodPod, .Cuddle, rw_core.rect(0.0, 0.0, 60.0, 60.0), true)
+    let _ = regions_push(mut ui.regions, .PanelPlate, .Noop, rw_core.rect(0.0, 100.0, 300.0, 200.0), false)
+    let idx2 = regions_push(mut ui.regions, .DockSound, .OpenFromDock(.Sound), rw_core.rect(100.0, 0.0, 40.0, 40.0), true)
+    assert idx2 == 2u64
+    assert ui_focus_next(mut ui) == 0u64
+    assert ui_focus_next(mut ui) == 2u64
+    assert ui_focus_next(mut ui) == 0u64
+}
+
+test "panel timeline opens, switches and closes" {
+    let ui = ui_new()
+    assert ui.panel == .None && ui_active_panel(ui) == .None
+    ui_toggle_from_dock(mut ui, .Items)
+    assert ui.panel == .Items && !ui.dock_open && ui.panel_anim == 0.0
+    assert ui_active_panel(ui) == .None
+    for _ in 0..10u64 { ui_step(mut ui, 1.0 / 60.0) }
+    assert ui_active_panel(ui) == .Items && ui.panel_anim > 0.5
+    ui_toggle_from_dock(mut ui, .Sound)
+    assert ui.panel == .Sound && ui.panel_prev == .Items
+    for _ in 0..30u64 { ui_step(mut ui, 1.0 / 60.0) }
+    assert ui.panel_anim == 1.0 && ui.panel_prev == .Sound
+    ui_close_panel(mut ui)
+    assert ui.panel == .None && !ui.dock_open && ui.panel_prev == .Sound
+    for _ in 0..30u64 { ui_step(mut ui, 1.0 / 60.0) }
+    assert ui.panel_prev == .None && ui.panel_anim == 1.0
+    ui_open_goals(mut ui)
+    assert ui.panel == .Goals && !ui.dock_open
+}

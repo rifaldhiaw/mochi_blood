@@ -1,0 +1,106 @@
+// owns: world spot markers (known sigils, shimmer) and the day-wish gold beacon (rain_world art)
+// reads: rw_world Book/World, rw_content spots/wishes, camera, time, palette
+// writes: CmdBuf passed `mut`
+// invariants: known spots draw sigils; undiscovered spots shimmer; wish beacon only for valid cues
+namespace rw_render
+
+priv fn spot_color(k: rw_content.SpotKind) -> rw_core.Color {
+    match k {
+        .Den => rw_core.rgb(0.98, 0.86, 0.62)
+        .Warm => rw_core.rgb(1.0, 0.66, 0.34)
+        .Shelter => rw_core.rgb(0.72, 0.82, 0.96)
+        .View => rw_core.rgb(1.0, 0.86, 0.46)
+        .Toy => rw_core.rgb(0.96, 0.58, 0.72)
+        .Snack => rw_core.rgb(0.94, 0.42, 0.42)
+        .Hangout => rw_core.rgb(0.56, 0.88, 0.72)
+    }
+}
+
+priv fn draw_sigil(mut c: CmdBuf, k: rw_content.SpotKind, sx: f32, sy: f32, c0: rw_core.Color) {
+    let a = 0.92
+    match k {
+        .Den => {
+            rw_render.ellipse(mut c, sx, sy, 9.0, 4.2, rw_core.with_a(c0, 0.70 * a))
+            rw_render.circle(mut c, sx, sy - 3.4, 5.0, rw_core.with_a(c0, 0.72 * a))
+            rw_render.circle(mut c, sx, sy - 1.6, 3.0, rw_core.rgba(0.16, 0.12, 0.10, 0.42 * a))
+        }
+        .Warm => {
+            rw_render.tri(mut c, sx - 4.6, sy, sx + 4.6, sy, sx, sy - 11.0, rw_core.with_a(c0, 0.78 * a))
+            rw_render.circle(mut c, sx, sy - 3.4, 3.0, rw_core.rgba(1.0, 0.92, 0.62, 0.80 * a))
+        }
+        .Shelter => {
+            rw_render.tri(mut c, sx - 8.0, sy - 2.0, sx + 8.0, sy - 2.0, sx, sy - 10.0, rw_core.with_a(c0, 0.78 * a))
+            rw_render.rect(mut c, sx - 4.6, sy - 2.2, 9.2, 5.0, rw_core.with_a(c0, 0.58 * a))
+        }
+        .View => {
+            rw_render.circle(mut c, sx, sy - 6.0, 3.6, rw_core.with_a(c0, 0.82 * a))
+            rw_render.line(mut c, sx - 7.4, sy - 6.0, sx + 7.4, sy - 6.0, 1.2, rw_core.with_a(c0, 0.55 * a))
+            rw_render.line(mut c, sx, sy - 13.4, sx, sy + 1.4, 1.2, rw_core.with_a(c0, 0.55 * a))
+        }
+        .Toy => {
+            rw_render.ring(mut c, sx, sy - 5.0, 4.6, 2.2, rw_core.with_a(c0, 0.82 * a))
+            rw_render.circle(mut c, sx - 3.4, sy - 8.6, 2.0, rw_core.with_a(c0, 0.75 * a))
+        }
+        .Snack => {
+            rw_render.circle(mut c, sx, sy - 4.6, 4.2, rw_core.with_a(c0, 0.82 * a))
+            rw_render.circle(mut c, sx + 1.4, sy - 7.6, 1.4, rw_core.rgba(0.38, 0.72, 0.42, 0.85 * a))
+        }
+        .Hangout => {
+            rw_render.circle(mut c, sx - 4.0, sy - 3.4, 1.9, rw_core.with_a(c0, 0.80 * a))
+            rw_render.circle(mut c, sx, sy - 5.0, 2.2, rw_core.with_a(c0, 0.80 * a))
+            rw_render.circle(mut c, sx + 4.0, sy - 3.4, 1.9, rw_core.with_a(c0, 0.80 * a))
+        }
+    }
+}
+
+pub fn draw_spots(mut c: CmdBuf, book: rw_world.Book, world: rw_world.World, cam: rw_player.Camera, pal: rw_content.Palette, time: f32, player_x: f32, is_nest_book: bool) {
+    let _ = player_x
+    let x0 = cam.x - 540.0
+    let x1 = cam.x + 540.0
+    let range = rw_world.visible_range(world, x0, x1)
+    let mut_i = range.0
+    while mut_i < range.1 {
+        let plat = world.plats[mut_i]
+        mut_i += 1u64
+        let sp = rw_world.spot_of_platform(plat)
+        if !sp.valid { continue }
+        let sx = rw_player.cam_to_stage_x(cam, sp.x)
+        let sy = rw_player.cam_to_stage_y(cam, sp.y)
+        if sx < -30.0 || sx > rw_player.STAGE_W + 30.0 || sy < -40.0 || sy > rw_player.STAGE_H + 40.0 { continue }
+        let known = rw_world.is_known(book, sp.id)
+        let is_nest = is_nest_book && book.has_nest && book.nest.id == sp.id
+        if is_nest { continue }
+        let col = spot_color(sp.kind)
+        if known {
+            rw_render.glow(mut c, sx, sy - 5.0, 22.0, rw_core.with_a(col, 0.13))
+            draw_sigil(mut c, sp.kind, sx, sy, col)
+        } else {
+            let pulse = 0.55 + 0.45 * (0.5 + 0.5 * std.f32.sin(time * 2.4 + sp.x * 0.05))
+            let a = 0.42 + 0.38 * pulse
+            rw_render.glow(mut c, sx, sy - 5.0, 20.0, rw_core.with_a(pal.accent, 0.10 + 0.12 * pulse))
+            rw_render.circle(mut c, sx, sy - 5.0, 2.2 + 1.2 * pulse, rw_core.with_a(col, a))
+            rw_render.line(mut c, sx - 5.0 * pulse, sy - 5.0, sx + 5.0 * pulse, sy - 5.0, 1.0, rw_core.with_a(col, a * 0.6))
+            rw_render.line(mut c, sx, sy - 5.0 - 5.0 * pulse, sx, sy - 5.0 + 5.0 * pulse, 1.0, rw_core.with_a(col, a * 0.6))
+        }
+    }
+}
+
+pub fn draw_wish_cue(mut c: CmdBuf, valid: bool, wx: f32, wy: f32, is_gift: bool, cam: rw_player.Camera, pal: rw_content.Palette, time: f32) {
+    let _ = pal
+    if !valid || is_gift { return }
+    let sx = rw_player.cam_to_stage_x(cam, wx)
+    let sy = rw_player.cam_to_stage_y(cam, wy)
+    if sx < -40.0 || sx > rw_player.STAGE_W + 40.0 || sy < -70.0 || sy > rw_player.STAGE_H + 60.0 { return }
+    let pulse = 0.5 + 0.5 * std.f32.sin(time * 2.6 + wx * 0.02)
+    let bob = std.f32.sin(time * 1.9) * 3.0
+    let top_y = sy - 46.0 + bob
+    let gold = rw_core.rgb(1.0, 0.86, 0.48)
+    let gold_dot = rw_core.rgb(1.0, 0.94, 0.66)
+    rw_render.grad_rect(mut c, sx - 6.0, top_y, 12.0, sy - top_y, rw_core.with_a(gold, 0.0), rw_core.with_a(gold, 0.10 + 0.10 * pulse))
+    rw_render.ring(mut c, sx, sy, 15.0 + 4.0 * pulse, 1.6, rw_core.with_a(gold, 0.34 + 0.26 * pulse))
+    rw_render.glow(mut c, sx, top_y, 22.0 + 6.0 * pulse, rw_core.with_a(gold, 0.24 + 0.16 * pulse))
+    rw_render.tri(mut c, sx, top_y - 9.0, sx - 3.2, top_y, sx + 3.2, top_y, rw_core.with_a(gold_dot, 0.94))
+    rw_render.tri(mut c, sx, top_y + 9.0, sx - 3.2, top_y, sx + 3.2, top_y, rw_core.with_a(gold_dot, 0.94))
+    rw_render.tri(mut c, sx - 7.4, top_y, sx, top_y - 2.6, sx, top_y + 2.6, rw_core.with_a(gold_dot, 0.82))
+    rw_render.tri(mut c, sx + 7.4, top_y, sx, top_y - 2.6, sx, top_y + 2.6, rw_core.with_a(gold_dot, 0.82))
+}

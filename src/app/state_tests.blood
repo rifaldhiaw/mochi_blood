@@ -1,0 +1,29 @@
+// owns: checks for new_game home setup, reset, profile adapters and deterministic state digest
+// reads: rw_app (state, step, main_tests? no), all subsystems
+// writes: nothing
+// invariants: state_digest is deterministic; reset restores a fresh home; profiles round-trip
+namespace rw_app
+
+test "new game starts at home and reset restores the same starting state" {
+    let a = new_game()
+    let b = new_game()
+    assert state_digest(a) == state_digest(b)
+    assert a.spots.has_nest && a.progress.home_tier == 0u32
+    step_fixed(mut a, FIXED_DT)
+    step_fixed(mut a, FIXED_DT)
+    reset_game(mut a)
+    assert state_digest(a) == state_digest(b)
+    assert a.clock.progress == b.clock.progress && a.wish.kept == 0u32
+}
+
+test "profile adapters round-trip through make_profile and load_profile_bytes" {
+    let g = new_game()
+    step_fixed(mut g, FIXED_DT)
+    let p = make_profile(g)
+    let text = rw_save.profile_encode(p)
+    let bytes = std.bytes.of_str(text)
+    let h = new_game()
+    assert load_profile_bytes(mut h, bytes.view_of())
+    let bad: [u8; 4] = [123u8, 123u8, 123u8, 123u8]
+    assert !load_profile_bytes(mut h, bad)
+}

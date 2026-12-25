@@ -1,0 +1,109 @@
+// owns: Platform value type and deterministic hash-seeded chunk generation (one 4200px biome band per chunk)
+// reads: rw_content biomes, rw_core.rng, rw_world fixtures
+// writes: Chunk value returned by chunk_gen (pure function of seed + cx)
+// invariants: adjacent platforms within a chunk are <= 60px apart and <= 50px vertical; boundaries always connect
+namespace rw_world
+
+pub const GROUND_Y: f32 = 450.0
+pub const CHUNK_PLATS: u64 = 16u64
+pub const BAND_W: f32 = 4200.0
+pub const BRIDGE_HALF: f32 = 260.0
+
+@derive(Copy)
+pub struct Platform {
+    x: f32
+    y: f32
+    w: f32
+    camp_x: f32
+    home: bool
+    biome: rw_content.Biome
+}
+
+pub fn platform_new(x: f32, y: f32, w: f32, biome: rw_content.Biome) -> Platform {
+    Platform { x, y, w, camp_x: -1.0, home: false, biome }
+}
+
+pub fn platform_with_camp(x: f32, y: f32, w: f32, biome: rw_content.Biome, camp_x: f32) -> Platform {
+    Platform { x, y, w, camp_x, home: false, biome }
+}
+
+@derive(Copy)
+pub struct Chunk {
+    cx: i64
+    biome: rw_content.Biome
+    n: u64
+    plats: [Platform; 16]
+}
+
+pub fn chunk_blank() -> Chunk {
+    let p = Platform { x: 0.0, y: 0.0, w: 0.0, camp_x: -1.0, home: false, biome: .City }
+    Chunk {
+        cx: 0i64
+        biome: .City
+        n: 0u64
+        plats: [p, p, p, p, p, p, p, p, p, p, p, p, p, p, p, p]
+    }
+}
+
+// Deterministic boundary height shared by neighboring chunks (cx is the boundary at chunk_left(cx)).
+pub fn boundary_y(seed: u64, cx: i64) -> f32 {
+    let h = rw_core.hash_words(seed, cx.to_u64(), 0xB0B0u64, 17u64)
+    GROUND_Y + (rw_core.hash01(h) * 2.0 - 1.0) * 30.0
+}
+
+priv fn chunk_push(mut c: Chunk, p: Platform) {
+    if c.n < CHUNK_PLATS {
+        c.plats[c.n] = p
+        c.n += 1u64
+    }
+}
+
+// Fills [xa, xb] with cells whose platforms carry a leading gap <= 44px and end flush at the cell edge.
+priv fn chain_into(mut c: Chunk, seed: u64, cx: i64, tag: u64, xa: f32, xb: f32, ya: f32, yb: f32) {
+    let span = xb - xa
+    if span < 100.0 { return }
+    let raw_cells = span / 380.0
+    let cells: u64 = if raw_cells < 1.0 { 1u64 } else if raw_cells > 7.0 { 7u64 } else { raw_cells.to_u64() }
+    let cw = span / cells.to_f32()
+    let mut_prev_y = ya
+    for k in 0..cells {
+        let base = rw_core.hash_words(seed, cx.to_u64(), tag, k)
+        let gap = 8.0 + rw_core.hash01(base + 1u64) * 36.0
+        let t = (k.to_f32() + 0.5) / cells.to_f32()
+        let ybase = rw_core.lerpf(ya, yb, t)
+        let jitter = (rw_core.hash01(base + 2u64) * 2.0 - 1.0) * 16.0
+        let y = rw_core.clampf(rw_core.clampf(ybase + jitter, mut_prev_y - 44.0, mut_prev_y + 44.0), GROUND_Y - 150.0, GROUND_Y + 60.0)
+        let x = xa + k.to_f32() * cw + gap
+        let w = cw - gap
+        let camp_roll = rw_core.hash01(base + 3u64)
+        let camp_x = if camp_roll < 0.16 && w > 280.0 { w * 0.5 } else { -1.0 }
+        chunk_push(mut c, Platform { x, y, w, camp_x, home: false, biome: c.biome })
+        mut_prev_y = y
+    }
+}
+
+// Pure chunk generator: same (seed, cx) always yields the same platforms.
+pub fn chunk_gen(seed: u64, cx: i64) -> Chunk {
+    let biome = rw_content.biome_of_chunk(cx)
+    let blank = chunk_blank()
+    let c = Chunk { cx, biome, n: 0u64, plats: blank.plats }
+    let left = rw_content.chunk_left(cx)
+    let y_start = boundary_y(seed, cx)
+    let y_end = boundary_y(seed, cx + 1i64)
+    // Left bridge straddles the band edge; the next chunk's bridge starts where our interior ends.
+    let bridge_camp = if rw_core.hash01(rw_core.hash_words(seed, cx.to_u64(), 0xB21u64, 3u64)) < 0.20 { BRIDGE_HALF } else { -1.0 }
+    chunk_push(mut c, Platform { x: left - BRIDGE_HALF, y: y_start, w: BRIDGE_HALF * 2.0, camp_x: bridge_camp, home: false, biome })
+    let xa = left + BRIDGE_HALF
+    let xb = left + BAND_W - BRIDGE_HALF
+    if cx == 0i64 {
+        let home = home_plate()
+        let hl = home.x
+        let hr = home.x + home.w
+        chain_into(mut c, seed, cx, 1u64, xa, hl, y_start, home.y)
+        chunk_push(mut c, home)
+        chain_into(mut c, seed, cx, 2u64, hr, xb, home.y, y_end)
+    } else {
+        chain_into(mut c, seed, cx, 1u64, xa, xb, y_start, y_end)
+    }
+    c
+}

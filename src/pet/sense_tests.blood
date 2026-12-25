@@ -1,0 +1,22 @@
+// owns: checks for PetSense builders and Intent cycling
+// reads: rw_pet (sense)
+// writes: nothing
+// invariants: builders only set their own fields and keep the rest
+namespace rw_pet
+
+test "sense builders carry spots, intent and weather" {
+    let s = sense_new(true, 3.0)
+    assert s.is_night && !s.is_wet && s.idle_time == 3.0 && !s.has_nest && !s.has_friend
+    let nest = rw_content.Spot { valid: true, kind: .Den, x: 80.0, y: 450.0, plat_x: -700.0, plat_y: 450.0, plat_w: 1600.0, id: 5u64 }
+    let explore = rw_content.Spot { valid: true, kind: .View, x: 300.0, y: 450.0, plat_x: 0.0, plat_y: 450.0, plat_w: 500.0, id: 9u64 }
+    let rest = rw_content.spot_none()
+    let s2 = sense_with_spots(s, nest, explore, rest)
+    assert s2.has_nest && s2.nest_x == 80.0 && s2.has_explore && s2.explore_x == 300.0 && !s2.has_rest
+    let s3 = sense_with_intent(s2, .Nap)
+    assert s3.prefer_rest && !s3.prefer_stay
+    let s4 = sense_with_weather(s3, true)
+    assert s4.is_wet && s4.prefer_rest
+    let s5 = sense_with_friend(s4, true, 222.0, 430.0)
+    assert s5.has_friend && s5.friend_x == 222.0
+    assert intent_next(.Roam) == Intent.Stay && intent_next(.Stay) == Intent.Nap && intent_next(.Nap) == Intent.Roam
+}

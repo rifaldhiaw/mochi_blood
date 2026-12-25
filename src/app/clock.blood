@@ -1,0 +1,90 @@
+// owns: time of day: progress 0..1, speed presets, device local-time sync, debug period jumps, Period helpers
+// reads: rw_ui.TimeSpeed, rw_content.Period
+// writes: Clock passed `mut`
+// invariants: progress always wraps in 0..1; normal speed follows the device clock while synced
+namespace rw_app
+
+pub const REAL_CYCLE: f32 = 86400.0
+pub const FAST_CYCLE: f32 = REAL_CYCLE / 4.0
+pub const SLOW_CYCLE: f32 = REAL_CYCLE * 2.0
+pub const START_PROGRESS: f32 = 0.38
+pub const MORNING_PROGRESS: f32 = 0.28
+
+@derive(Copy)
+pub struct Clock {
+    time: f32
+    progress: f32
+    speed: rw_ui.TimeSpeed
+    synced: bool
+    local_progress: f32
+}
+
+pub fn clock_new() -> Clock {
+    Clock { time: 0.0, progress: START_PROGRESS, speed: .Normal, synced: true, local_progress: -1.0 }
+}
+
+pub fn clock_cycle(c: Clock) -> f32 {
+    match c.speed {
+        .Paused => 0.0
+        .Slow => SLOW_CYCLE
+        .Normal => REAL_CYCLE
+        .Fast => FAST_CYCLE
+    }
+}
+
+pub fn clock_tick(mut c: Clock, dt: f32, paused: bool) {
+    c.time += dt
+    if paused { return }
+    let cyc = clock_cycle(c)
+    if cyc > 0.0 {
+        c.progress += dt / cyc
+        if c.progress >= 1.0 { c.progress -= 1.0 }
+    }
+}
+
+pub fn clock_period(c: Clock) -> rw_content.Period { rw_content.period_of(c.progress) }
+
+pub fn clock_note_local(mut c: Clock, local: f32) {
+    c.local_progress = local
+    if c.synced {
+        c.speed = .Normal
+        c.progress = rw_core.clamp01(local)
+    }
+}
+
+pub fn clock_set_speed(mut c: Clock, s: rw_ui.TimeSpeed) {
+    c.speed = s
+    c.synced = s == .Normal
+    if c.synced && c.local_progress >= 0.0 {
+        c.progress = c.local_progress
+    }
+}
+
+pub fn clock_cycle_speed(mut c: Clock) {
+    let next: rw_ui.TimeSpeed = match c.speed {
+        .Normal => .Fast
+        .Fast => .Slow
+        .Slow => .Paused
+        .Paused => .Normal
+    }
+    clock_set_speed(mut c, next)
+}
+
+pub fn clock_sync_local(mut c: Clock) {
+    if c.local_progress >= 0.0 {
+        c.progress = c.local_progress
+        c.synced = true
+        c.speed = .Normal
+    }
+}
+
+pub fn clock_jump_period(mut c: Clock, p: rw_content.Period) {
+    c.progress = match p {
+        .Dawn => 0.28
+        .Day => 0.45
+        .Afternoon => 0.60
+        .Dusk => 0.76
+        .Night => 0.92
+    }
+    c.synced = false
+}

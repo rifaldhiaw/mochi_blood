@@ -1,0 +1,44 @@
+// owns: pure checks for time periods and palette interpolation/blending
+// reads: rw_content (palettes, biomes)
+// writes: nothing
+// invariants: night is dark and starry; day is bright; blending lands halfway
+namespace rw_content
+
+test "periods partition the day" {
+    assert period_of(0.0) == Period.Night
+    assert period_of(0.33) == Period.Dawn
+    assert period_of(0.42) == Period.Day
+    assert period_of(0.60) == Period.Afternoon
+    assert period_of(0.72) == Period.Dusk
+    assert period_of(0.90) == Period.Night
+    assert is_night(period_of(0.95)) && !is_night(period_of(0.5))
+    assert period_index(Period.Night) == 4u64
+}
+
+test "city sky palette is bright at noon and dark at night" {
+    let a = palette_at(0.50)
+    let b = palette_at(0.00)
+    assert a.is_day && !b.is_day
+    assert a.sky.b > 0.9 && b.sky.b < 0.25
+    assert a.window < 0.01 && b.window > 0.99
+}
+
+test "each biome has its own sky and keeps night dark" {
+    let day = palette_at_biome(0.50, .Meadow)
+    let night = palette_at_biome(0.02, .Aurora)
+    assert day.biome == Biome.Meadow && day.is_day
+    assert day.sky.b > 0.9
+    assert !night.is_day && night.star > 0.5
+    assert palette_at_biome(0.50, .Shore).terrain.r > 0.7
+}
+
+test "blending two biome palettes lands halfway between them" {
+    let a = palette_at_biome(0.50, .City)
+    let b = palette_at_biome(0.50, .Shore)
+    let m = blend_palette(a, b, 0.5)
+    assert rw_core.absf(m.ambient - (a.ambient + b.ambient) * 0.5) < 0.001
+    assert rw_core.absf(m.sky.b - (a.sky.b + b.sky.b) * 0.5) < 0.001
+    assert rw_core.absf(m.terrain.r - (a.terrain.r + b.terrain.r) * 0.5) < 0.001
+    assert blend_palette(a, b, 0.0).sky.b == a.sky.b
+    assert blend_palette(a, b, 1.0).biome == b.biome
+}

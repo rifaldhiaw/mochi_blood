@@ -1,0 +1,252 @@
+// owns: Pet struct, typed PetState/PetAction, state transitions, intent fields, tuck-in and smile/bad-mood timers
+// reads: rw_content types, rw_core.rng
+// writes: Pet passed `mut`; transitions only through transition_* helpers
+// invariants: state changes reset timers/intent through state_base; pet_new starts alive in Idle with Lead.Auto
+namespace rw_pet
+
+@derive(Copy, Eq)
+pub enum PetState { Idle, Wander, Gap, JumpAcross, Pounce, SeekFood, SeekComfort, Sleep, Shocked, Play, Explore }
+
+@derive(Copy, Eq)
+pub enum PetAction { Idle, Wander, Food, Pounce, Shelter, Sleep, Play, Explore }
+
+pub const SLEEP_WAKE_ENERGY: f32 = 1.0
+pub const SLEEP_THRESHOLD: f32 = 18.0
+const TUCK_HOLD: f32 = 3.4
+pub const EXPLORE_MIN_BOREDOM: f32 = 0.35
+pub const EXPLORE_ARRIVE_DIST: f32 = 26.0
+
+pub struct Pet {
+    hunger: f32
+    energy: f32
+    stress: f32
+    affection: f32
+    boredom: f32
+    ai_control_factor: f32
+    lead: Lead
+    state: PetState
+    state_timer: f32
+    state_stage: u32
+    state_dir: f32
+    explore_after_jump: bool
+    move_dir: f32
+    speed_mult: f32
+    is_playful: bool
+    hop_timer: f32
+    state_wait: f32
+    target_x: f32
+    target_y: f32
+    target_px: f32
+    target_py: f32
+    target_pw: f32
+    visit_cool: f32
+    play_cool: f32
+    decision_counter: f32
+    place_x: f32
+    place_y: f32
+    stay_timer: f32
+    last_wander_dir: f32
+    intent_dir: f32
+    intent_jump_pressed: bool
+    intent_jump_held: bool
+    intent_custom_jump: f32
+    intent_has_custom: bool
+    gaze: Gaze
+    bad_mood: bool
+    bad_mood_timer: f32
+    bad_mood_intensity: f32
+    is_smiling: bool
+    smile_timer: f32
+    is_shocked: bool
+    shocked_timer: f32
+    play_timer: f32
+    rest_happy_triggered: bool
+    signals: SignalQueue
+    call_timer: f32
+    mood: MoodParams
+    rng: rw_core.Rng
+    rng_attention: rw_core.Rng
+    rng_mood: rw_core.Rng
+    rng_state: rw_core.Rng
+}
+
+pub fn pet_new() -> Pet {
+    Pet {
+        hunger: 1.0
+        energy: 1.0
+        stress: 0.0
+        affection: 0.5
+        boredom: 0.0
+        ai_control_factor: 1.0
+        lead: lead_new()
+        state: .Idle
+        state_timer: 0.0
+        state_stage: 0u32
+        state_dir: 0.0
+        explore_after_jump: false
+        move_dir: 0.0
+        speed_mult: 1.0
+        is_playful: false
+        hop_timer: 0.0
+        state_wait: 0.0
+        target_x: 0.0
+        target_y: 0.0
+        target_px: 0.0
+        target_py: 0.0
+        target_pw: 0.0
+        visit_cool: 0.0
+        play_cool: 0.0
+        decision_counter: 1.35
+        place_x: 0.0
+        place_y: 0.0
+        stay_timer: 0.0
+        last_wander_dir: 0.0
+        intent_dir: 0.0
+        intent_jump_pressed: false
+        intent_jump_held: false
+        intent_custom_jump: 0.0
+        intent_has_custom: false
+        gaze: gaze_new()
+        bad_mood: false
+        bad_mood_timer: 0.0
+        bad_mood_intensity: 0.0
+        is_smiling: false
+        smile_timer: 0.0
+        is_shocked: false
+        shocked_timer: 0.0
+        play_timer: 0.0
+        rest_happy_triggered: false
+        signals: signal_queue_empty()
+        call_timer: 0.0
+        mood: mood_normal()
+        rng: rw_core.rng_new(0xBEEF01u64)
+        rng_attention: rw_core.rng_new(0xBEEF02u64)
+        rng_mood: rw_core.rng_new(0xBEEF03u64)
+        rng_state: rw_core.rng_new(0xBEEF04u64)
+    }
+}
+
+pub fn consume_intent(mut pet: Pet) {
+    pet.intent_jump_pressed = false
+    pet.intent_has_custom = false
+}
+
+priv fn reset_intent(mut pet: Pet) {
+    pet.intent_dir = 0.0
+    pet.intent_jump_pressed = false
+    pet.intent_jump_held = false
+    pet.intent_custom_jump = 0.0
+    pet.intent_has_custom = false
+}
+
+priv fn state_base(mut pet: Pet, state: PetState) {
+    pet.state = state
+    pet.state_timer = 0.0
+    pet.state_stage = 0u32
+    reset_intent(mut pet)
+}
+
+priv fn roll_wait(mut pet: Pet, lo: f32, hi: f32) -> f32 {
+    let r = pet.rng_state
+    let v = rw_core.rng_range(mut r, lo, hi)
+    pet.rng_state = r
+    v
+}
+
+priv fn transition_idle(mut pet: Pet) {
+    state_base(mut pet, .Idle)
+    pet.explore_after_jump = false
+}
+
+priv fn transition_wander(mut pet: Pet, move_dir: f32, speed_mult: f32) {
+    state_base(mut pet, .Wander)
+    pet.explore_after_jump = false
+    let r = pet.rng_state
+    pet.is_playful = rw_core.rng_f32(mut r) < 0.24
+    pet.hop_timer = rw_core.rng_range(mut r, 0.65, 1.35)
+    pet.rng_state = r
+    pet.state_wait = roll_wait(mut pet, 2.4, 4.8)
+    pet.move_dir = move_dir
+    pet.speed_mult = speed_mult
+}
+
+priv fn transition_explore(mut pet: Pet) {
+    state_base(mut pet, .Explore)
+    pet.explore_after_jump = false
+}
+
+priv fn transition_gap(mut pet: Pet, direction: f32) {
+    state_base(mut pet, .Gap)
+    pet.state_wait = roll_wait(mut pet, 0.48, 0.86)
+    pet.state_dir = direction
+    pet.last_wander_dir = -direction
+}
+
+priv fn transition_pounce(mut pet: Pet, tx: f32, ty: f32, mut cues: rw_content.CueList) {
+    state_base(mut pet, .Pounce)
+    pet.explore_after_jump = false
+    pet.target_x = tx
+    pet.target_y = ty
+    pet.play_cool = roll_wait(mut pet, 8.0, 15.0)
+    pet.state_wait = roll_wait(mut pet, 0.12, 0.24)
+    rw_content.cue_push(mut cues, .PetTrill)
+}
+
+priv fn transition_seek_food(mut pet: Pet, mut cues: rw_content.CueList) {
+    state_base(mut pet, .SeekFood)
+    pet.state_wait = roll_wait(mut pet, 3.6, 6.4)
+    pet.explore_after_jump = false
+    rw_content.cue_push(mut cues, .PetMrrp)
+}
+
+priv fn transition_seek_comfort(mut pet: Pet, mut cues: rw_content.CueList) {
+    state_base(mut pet, .SeekComfort)
+    pet.explore_after_jump = false
+    rw_content.cue_push(mut cues, .PetHum)
+}
+
+priv fn transition_sleep(mut pet: Pet, mut cues: rw_content.CueList) {
+    state_base(mut pet, .Sleep)
+    pet.explore_after_jump = false
+    rw_content.cue_push(mut cues, .PetHum)
+}
+
+priv fn transition_play(mut pet: Pet, mut cues: rw_content.CueList) {
+    state_base(mut pet, .Play)
+    pet.explore_after_jump = false
+    pet.play_timer = roll_wait(mut pet, 3.2, 5.6)
+    pet.play_cool = roll_wait(mut pet, 9.0, 14.0)
+    rw_content.cue_push(mut cues, .PetTrill)
+    start_smile(mut pet, 0.8)
+}
+
+priv fn transition_shocked(mut pet: Pet) {
+    state_base(mut pet, .Shocked)
+    pet.explore_after_jump = false
+}
+
+pub fn start_smile(mut pet: Pet, duration: f32) {
+    pet.is_smiling = true
+    pet.smile_timer = duration
+}
+
+pub fn tuck_in(mut pet: Pet, mut cues: rw_content.CueList) -> bool {
+    if pet.state == .Sleep || pet.state == .Shocked || pet.state == .JumpAcross || pet.state == .Gap || pet.state == .Pounce {
+        return false
+    }
+    transition_sleep(mut pet, mut cues)
+    if pet.decision_counter < TUCK_HOLD {
+        pet.decision_counter = TUCK_HOLD
+    }
+    true
+}
+
+pub fn set_bad_mood(mut pet: Pet, value: bool, duration: f32) {
+    pet.bad_mood = value
+    pet.bad_mood_timer = if value { duration } else { 0.0 }
+}
+
+priv fn pause_here(mut pet: Pet) {
+    transition_idle(mut pet)
+    pet.decision_counter = rw_core.rng_range(mut pet.rng_state, 1.6, 3.4)
+}

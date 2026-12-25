@@ -1,0 +1,186 @@
+// owns: game flow moments: memory cutscene (wish kept zoom), toasts, onboarding tips, biome banner, watch drift timers, tomorrow card timers, respawn timer
+// reads: rw_content copy/tips/toasts, rw_save.Progress, Flow state
+// writes: Flow and Progress passed `mut`
+// invariants: memory phases only move None->In->Hold->Out->None; tips show once and are persisted in Progress
+namespace rw_app
+
+@derive(Copy, Eq)
+pub enum MemPhase { None, In, Hold, Out }
+
+@derive(Copy)
+pub struct Memory {
+    phase: MemPhase
+    t: f32
+    from: f32
+    focus_x: f32
+    focus_y: f32
+}
+
+pub const MEM_IN_TIME: f32 = 0.7
+pub const MEM_OUT_TIME: f32 = 0.5
+pub const MEM_ZOOM: f32 = 0.85
+pub const MEM_HOLD_MAX: f32 = 4.0
+pub const MEM_WATCH_HOLD: f32 = 2.2
+pub const TOMORROW_CARD_TIME: f32 = 3.4
+pub const RESPAWN_TIME: f32 = 1.5
+pub const FALL_MARGIN: f32 = 20.0
+pub const WATCH_DRIFT: f32 = 78.0
+pub const NEST_MORNING_SLEEP: f32 = 3.0
+
+pub struct Flow {
+    toast: Option<rw_content.Toast>
+    toast_timer: f32
+    tip: Option<rw_content.TipId>
+    tip_timer: f32
+    memory: Memory
+    tomorrow_timer: f32
+    tomorrow_day: u64
+    watch: bool
+    watch_time: f32
+    watch_intent: rw_pet.Intent
+    biome_drift: f32
+    respawn_timer: f32
+    nest_morning_timer: f32
+    biome_fade: f32
+    weather_fade: f32
+    biome: rw_content.Biome
+    banner_biome: rw_content.Biome
+    banner_timer: f32
+}
+
+pub fn flow_new() -> Flow {
+    Flow {
+        toast: .None
+        toast_timer: 0.0
+        tip: .None
+        tip_timer: 0.0
+        memory: Memory { phase: .None, t: 0.0, from: 0.0, focus_x: 0.0, focus_y: 0.0 }
+        tomorrow_timer: 0.0
+        tomorrow_day: 0u64
+        watch: false
+        watch_time: 0.0
+        watch_intent: .Roam
+        biome_drift: WATCH_DRIFT
+        respawn_timer: 0.0
+        nest_morning_timer: 0.0
+        biome_fade: 0.0
+        weather_fade: 1.0
+        biome: .City
+        banner_biome: .City
+        banner_timer: 0.0
+    }
+}
+
+pub fn memory_active(f: Flow) -> bool { f.memory.phase != .None }
+
+pub fn memory_k(f: Flow) -> f32 {
+    match f.memory.phase {
+        .None => 0.0
+        .In => rw_core.smooth01(f.memory.t / MEM_IN_TIME)
+        .Hold => 1.0
+        .Out => f.memory.from * (1.0 - rw_core.smooth01(f.memory.t / MEM_OUT_TIME))
+    }
+}
+
+pub fn flow_start_memory(mut f: Flow, x: f32, y: f32) {
+    if f.memory.phase != .None { return }
+    f.memory.phase = .In
+    f.memory.t = 0.0
+    f.memory.from = 0.0
+    f.memory.focus_x = x
+    f.memory.focus_y = y
+}
+
+pub fn flow_dismiss_memory(mut f: Flow) {
+    if f.memory.phase != .In && f.memory.phase != .Hold { return }
+    let k = memory_k(f)
+    f.memory.phase = .Out
+    f.memory.t = 0.0
+    f.memory.from = k
+}
+
+pub fn flow_step_memory(mut f: Flow, dt: f32, any_key: bool, watch: bool) {
+    if f.memory.phase == .None { return }
+    f.memory.t += dt
+    if f.memory.phase == .In {
+        if any_key {
+            flow_dismiss_memory(mut f)
+        } else if f.memory.t >= MEM_IN_TIME {
+            f.memory.phase = .Hold
+            f.memory.t = 0.0
+        }
+    } else if f.memory.phase == .Hold {
+        let hold_max = if watch { MEM_WATCH_HOLD } else { MEM_HOLD_MAX }
+        if any_key || f.memory.t >= hold_max {
+            flow_dismiss_memory(mut f)
+        }
+    } else if f.memory.t >= MEM_OUT_TIME {
+        f.memory.phase = .None
+        f.memory.t = 0.0
+        f.memory.from = 0.0
+    }
+}
+
+pub fn flow_show_toast(mut f: Flow, toast: rw_content.Toast) {
+    f.toast = .Some(toast)
+    f.toast_timer = match toast {
+        .Welcome => 4.0
+        .WelcomeBack => 4.0
+        .HomeTier => 3.6
+        .WishKept => 3.2
+        .Morning => 3.2
+    }
+}
+
+pub fn flow_show_banner(mut f: Flow, biome: rw_content.Biome) {
+    f.banner_biome = biome
+    f.banner_timer = 3.4
+}
+
+pub fn flow_tick(mut f: Flow, dt: f32, paused: bool, any_key: bool) {
+    flow_step_memory(mut f, dt, any_key, f.watch)
+    if !paused {
+        if f.toast_timer > 0.0 {
+            f.toast_timer = rw_core.maxf(0.0, f.toast_timer - dt)
+            if f.toast_timer == 0.0 { f.toast = .None }
+        }
+        if f.tomorrow_timer > 0.0 {
+            f.tomorrow_timer = rw_core.maxf(0.0, f.tomorrow_timer - dt)
+        }
+        if f.tip_timer > 0.0 {
+            f.tip_timer = rw_core.maxf(0.0, f.tip_timer - dt)
+            if f.tip_timer == 0.0 { f.tip = .None }
+        }
+        if f.banner_timer > 0.0 {
+            f.banner_timer = rw_core.maxf(0.0, f.banner_timer - dt)
+        }
+    }
+    if f.biome_fade > 0.0 { f.biome_fade = rw_core.maxf(0.0, f.biome_fade - dt * 1.35) }
+    if f.weather_fade < 1.0 { f.weather_fade = rw_core.minf(1.0, f.weather_fade + dt / 1.4) }
+    if f.watch && !paused { f.watch_time += dt }
+}
+
+priv fn tip_show(mut progress: rw_save.Progress, mut f: Flow, id: rw_content.TipId, dur: f32) {
+    rw_save.tip_mark(mut progress, id)
+    f.tip = .Some(id)
+    f.tip_timer = dur
+}
+
+// One quiet onboarding line at a time; each shows once and is persisted in Progress.
+pub fn step_tips(mut progress: rw_save.Progress, mut f: Flow, wish: rw_content.Wish, biome: rw_content.Biome, has_nest: bool, collect_total: u64) {
+    if f.tip_timer > 0.0 { return }
+    f.tip = .None
+    if !rw_save.tip_seen(progress, .Move) {
+        tip_show(mut progress, mut f, .Move, 6.5)
+    } else if !rw_save.tip_seen(progress, .Wish) && rw_content.wish_active(wish) {
+        tip_show(mut progress, mut f, .Wish, 6.5)
+    } else if !rw_save.tip_seen(progress, .Home) && has_nest {
+        tip_show(mut progress, mut f, .Home, 6.0)
+    } else if !rw_save.tip_seen(progress, .Journal) && collect_total > 0u64 {
+        tip_show(mut progress, mut f, .Journal, 5.5)
+    } else if !rw_save.tip_seen(progress, .Goal) && rw_content.wish_kept_count(wish) >= 1u32 {
+        tip_show(mut progress, mut f, .Goal, 6.0)
+    } else if !rw_save.tip_seen(progress, .Travel) && biome != .City && has_nest {
+        tip_show(mut progress, mut f, .Travel, 6.0)
+    }
+}

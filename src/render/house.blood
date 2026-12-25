@@ -1,0 +1,289 @@
+// owns: Mochi's home house drawing (walls, arched lit doorway with bed and picture, timber trim, tiled roof, chimney smoke, attic window, sign, wish stars, tier eave lights/plant/lantern, flowers, trinket beads) and the tucked-in sleeper blanket with z's
+// reads: nest spot, home tier, kept wishes, discoveries, camera, palette, time
+// writes: CmdBuf passed `mut`
+// invariants: tier visuals only ever add decoration; house sits on the nest platform; off-screen houses emit nothing
+namespace rw_render
+
+priv fn draw_smoke(mut c: CmdBuf, cx: f32, cy: f32, s: f32, seed: u64, time: f32, light: rw_core.Color, amount: f32) {
+    for k in 0..3u64 {
+        let ph = (time * 0.30 + k.to_f32() * 0.33 + rw_core.hash01(seed + 31u64)) % 1.0
+        let sx = cx + std.f32.sin(time * 1.1 + k.to_f32() * 1.9) * 3.0 * s + ph * 7.0 * s
+        let sy = cy - ph * 30.0 * s
+        rw_render.circle(mut c, sx, sy, (2.0 + ph * 3.6) * s, rw_core.rgba(light.r, light.g, light.b, (1.0 - ph) * 0.22 * amount))
+    }
+}
+
+priv fn draw_nest_star(mut c: CmdBuf, x: f32, y: f32, s: f32, alpha: f32) {
+    let glow = rw_core.rgb(1.0, 0.84, 0.46)
+    let star = rw_core.rgb(1.0, 0.94, 0.64)
+    let core = rw_core.rgb(1.0, 0.98, 0.84)
+    rw_render.glow(mut c, x, y, 10.0 * s, rw_core.rgba(glow.r, glow.g, glow.b, 0.24 * alpha))
+    rw_render.tri(mut c, x, y - 4.6 * s, x - 1.9 * s, y, x + 1.9 * s, y, rw_core.rgba(star.r, star.g, star.b, 0.96 * alpha))
+    rw_render.tri(mut c, x, y + 4.6 * s, x - 1.9 * s, y, x + 1.9 * s, y, rw_core.rgba(star.r, star.g, star.b, 0.96 * alpha))
+    rw_render.tri(mut c, x - 4.6 * s, y, x, y - 1.9 * s, x, y + 1.9 * s, rw_core.rgba(star.r, star.g, star.b, 0.96 * alpha))
+    rw_render.tri(mut c, x + 4.6 * s, y, x, y - 1.9 * s, x, y + 1.9 * s, rw_core.rgba(star.r, star.g, star.b, 0.96 * alpha))
+    rw_render.circle(mut c, x, y, 1.4 * s, rw_core.rgba(core.r, core.g, core.b, 0.95 * alpha))
+}
+
+priv fn draw_nest_flower(mut c: CmdBuf, x: f32, y: f32, s: f32, petal: rw_core.Color, time: f32, off: f32) {
+    let sway = std.f32.sin(time * 1.5 + off) * 1.4 * s
+    let tx = x + sway
+    let ty = y - 10.0 * s
+    rw_render.line(mut c, x, y, tx, ty, 1.4 * s, rw_core.rgba(0.30, 0.42, 0.26, 0.92))
+    rw_render.circle(mut c, tx, ty - 2.1 * s, 1.9 * s, rw_core.rgba(petal.r, petal.g, petal.b, 0.95))
+    rw_render.circle(mut c, tx - 2.1 * s, ty, 1.9 * s, rw_core.rgba(petal.r, petal.g, petal.b, 0.95))
+    rw_render.circle(mut c, tx + 2.1 * s, ty, 1.9 * s, rw_core.rgba(petal.r, petal.g, petal.b, 0.95))
+    rw_render.circle(mut c, tx, ty + 2.1 * s, 1.9 * s, rw_core.rgba(petal.r, petal.g, petal.b, 0.95))
+    rw_render.circle(mut c, tx, ty, 1.6 * s, rw_core.rgba(1.0, 0.88, 0.48, 0.98))
+}
+
+priv fn draw_home_picture(mut c: CmdBuf, x: f32, y: f32) {
+    rw_render.round_rect(mut c, x - 8.5, y - 6.5, 17.0, 13.0, 2.6, rw_core.rgba(0.36, 0.25, 0.17, 0.96))
+    rw_render.round_rect(mut c, x - 6.0, y - 4.2, 12.0, 8.4, 1.6, rw_core.rgba(0.70, 0.84, 0.92, 0.95))
+    rw_render.circle(mut c, x + 2.4, y - 1.6, 1.5, rw_core.rgba(1.0, 0.86, 0.50, 0.95))
+    rw_render.ellipse(mut c, x - 0.4, y + 2.6, 5.4, 2.6, rw_core.rgba(0.44, 0.66, 0.44, 0.95))
+}
+
+priv fn draw_nest_wish_stars(mut c: CmdBuf, sx: f32, sy: f32, kept: u32, time: f32) {
+    let max_k = if kept > rw_content.MAX_KEEPSAKE_STARS { rw_content.MAX_KEEPSAKE_STARS } else { kept }
+    let mut_j: u32 = 0u32
+    while mut_j < max_k {
+        let side: f32 = if mut_j % 2u32 == 0u32 { -1.0 } else { 1.0 }
+        let step = (mut_j / 2u32).to_f32() + 1.0
+        let frac = step / 4.0
+        let base_x = sx + side * 93.0 * frac
+        let base_y = sy - 165.0 + 60.0 * frac - 11.0
+        let sway = std.f32.sin(time * 1.5 + mut_j.to_f32() * 1.1) * 2.4
+        let bob = std.f32.sin(time * 2.0 + mut_j.to_f32() * 0.7) * 1.6
+        draw_nest_star(mut c, base_x + sway, base_y + bob, 1.55, 0.90 + 0.10 * std.f32.sin(time * 2.0 + mut_j.to_f32()))
+        mut_j += 1u32
+    }
+}
+
+priv fn draw_nest_lantern(mut c: CmdBuf, px: f32, sy: f32, night: f32, time: f32) {
+    let wood = rw_core.rgb(0.40, 0.27, 0.20)
+    let glow = rw_core.clampf(0.55 + 0.45 * night + 0.05 * std.f32.sin(time * 9.0), 0.35, 1.0)
+    rw_render.ellipse(mut c, px, sy + 1.0, 12.0, 3.4, rw_core.rgba(0.08, 0.05, 0.08, 0.26))
+    rw_render.round_rect(mut c, px - 2.0, sy - 38.0, 4.0, 38.0, 2.0, rw_core.rgba(wood.r, wood.g, wood.b, 0.96))
+    rw_render.line(mut c, px, sy - 37.0, px - 10.0, sy - 37.0, 2.6, rw_core.rgba(wood.r, wood.g, wood.b, 0.96))
+    let lx = px - 10.0
+    let ly = sy - 29.5
+    rw_render.glow(mut c, lx, ly, 36.0 * glow, rw_core.rgba(1.0, 0.80, 0.46, 0.30 * glow))
+    rw_render.round_rect(mut c, lx - 4.4, ly - 6.2, 8.8, 12.4, 3.2, rw_core.rgba(0.34, 0.24, 0.18, 0.96))
+    rw_render.round_rect(mut c, lx - 3.4, ly - 5.2, 6.8, 10.4, 2.6, rw_core.rgba(1.0, 0.86, 0.54, 0.96))
+    rw_render.circle(mut c, lx, ly, 2.2, rw_core.rgba(1.0, 0.98, 0.82, 0.95))
+    rw_render.round_rect(mut c, lx - 5.6, ly - 8.2, 11.2, 2.8, 1.3, rw_core.rgba(0.30, 0.22, 0.18, 0.98))
+    rw_render.circle(mut c, lx, ly - 9.4, 1.6, rw_core.rgba(0.30, 0.22, 0.18, 0.95))
+    rw_render.circle(mut c, px, sy - 38.0, 3.2, rw_core.rgba(wood.r, wood.g, wood.b, 0.96))
+}
+
+priv fn draw_nest_plant(mut c: CmdBuf, px: f32, sy: f32, time: f32) {
+    let sway = std.f32.sin(time * 1.2) * 1.8
+    let terracotta = rw_core.rgb(0.76, 0.42, 0.30)
+    let terracotta_hi = rw_core.rgb(0.90, 0.56, 0.40)
+    let leaf_a = rw_core.rgb(0.42, 0.66, 0.42)
+    let leaf_b = rw_core.rgb(0.56, 0.80, 0.52)
+    rw_render.ellipse(mut c, px, sy + 1.0, 12.0, 3.2, rw_core.rgba(0.08, 0.05, 0.08, 0.24))
+    rw_render.quad(mut c, px, sy - 10.0, px - 8.0 + sway * 0.4, sy - 22.0, px - 11.0 + sway, sy - 30.0, 2.6, rw_core.rgba(leaf_a.r, leaf_a.g, leaf_a.b, 0.96))
+    rw_render.ellipse(mut c, px - 11.0 + sway, sy - 31.0, 5.4, 3.0, rw_core.rgba(leaf_b.r, leaf_b.g, leaf_b.b, 0.96))
+    rw_render.quad(mut c, px, sy - 10.0, px + 7.0 + sway * 0.5, sy - 20.0, px + 9.0 + sway, sy - 27.0, 2.4, rw_core.rgba(leaf_a.r, leaf_a.g, leaf_a.b, 0.94))
+    rw_render.ellipse(mut c, px + 9.5 + sway, sy - 28.2, 5.0, 2.8, rw_core.rgba(leaf_b.r, leaf_b.g, leaf_b.b, 0.94))
+    rw_render.quad(mut c, px, sy - 10.0, px + sway * 0.6, sy - 26.0, px + sway, sy - 36.0, 1.8, rw_core.rgba(leaf_b.r, leaf_b.g, leaf_b.b, 0.96))
+    rw_render.ellipse(mut c, px + sway, sy - 37.0, 4.2, 6.0, rw_core.rgba(leaf_b.r, leaf_b.g, leaf_b.b, 0.96))
+    let bloom_x = px + 6.6 + sway
+    let bloom_y = sy - 35.0
+    let petal = rw_core.rgb(1.0, 0.86, 0.52)
+    rw_render.circle(mut c, bloom_x, bloom_y - 1.9, 1.7, rw_core.rgba(petal.r, petal.g, petal.b, 0.95))
+    rw_render.circle(mut c, bloom_x - 1.9, bloom_y, 1.7, rw_core.rgba(petal.r, petal.g, petal.b, 0.95))
+    rw_render.circle(mut c, bloom_x + 1.9, bloom_y, 1.7, rw_core.rgba(petal.r, petal.g, petal.b, 0.95))
+    rw_render.circle(mut c, bloom_x, bloom_y + 1.9, 1.7, rw_core.rgba(petal.r, petal.g, petal.b, 0.95))
+    rw_render.circle(mut c, bloom_x, bloom_y, 1.4, rw_core.rgba(0.96, 0.60, 0.40, 0.95))
+    rw_render.round_rect(mut c, px - 8.4, sy - 12.0, 16.8, 12.0, 3.0, terracotta)
+    rw_render.round_rect(mut c, px - 10.0, sy - 14.4, 20.0, 4.8, 2.2, terracotta_hi)
+    rw_render.rect(mut c, px - 5.2, sy - 10.0, 2.2, 8.4, rw_core.rgba(0.92, 0.98, 0.90, 0.20))
+}
+
+pub fn draw_house(mut c: CmdBuf, nest: rw_content.Spot, home_tier: u32, kept: u32, discoveries: u32, cam: rw_player.Camera, pal: rw_content.Palette, time: f32) {
+    if !nest.valid { return }
+    let sx = rw_player.cam_to_stage_x(cam, nest.x)
+    let sy = rw_player.cam_to_stage_y(cam, nest.y)
+    if sx < -140.0 || sx > 1100.0 { return }
+    let tier = home_tier
+    let trinkets = discoveries
+    let night = rw_core.clamp01(1.0 - pal.ambient)
+    let breathe = 0.5 + 0.5 * std.f32.sin(time * 1.4)
+    let lamp = rw_core.clampf(0.55 + 0.45 * night + 0.04 * std.f32.sin(time * 1.7), 0.40, 1.0)
+    let shade = 0.76 + 0.24 * rw_core.clamp01(pal.ambient)
+
+    rw_render.ellipse(mut c, sx, sy + 2.0, 92.0, 14.0, rw_core.rgba(0.08, 0.05, 0.08, 0.32))
+    rw_render.glow(mut c, sx, sy - 52.0, 132.0 + tier.to_f32() * 10.0, rw_core.rgba(1.0, 0.80, 0.48, 0.10 + 0.08 * night + 0.03 * breathe))
+    if tier >= 3u32 {
+        rw_render.push_xform(mut c, sx - 104.0, sy, 0.0, 1.5, 1.5)
+        draw_nest_plant(mut c, 0.0, 0.0, time)
+        rw_render.pop(mut c)
+        rw_render.push_xform(mut c, sx + 108.0, sy, 0.0, 1.5, 1.5)
+        draw_nest_lantern(mut c, 0.0, 0.0, night, time)
+        rw_render.pop(mut c)
+    }
+    draw_nest_wish_stars(mut c, sx, sy, kept, time)
+
+    let wall = rw_core.rgb(0.95 * shade, 0.84 * shade, 0.66 * shade)
+    let wall_shade = rw_core.rgb(0.76 * shade, 0.62 * shade, 0.44 * shade)
+    let wood = rw_core.rgb(0.44 * shade, 0.29 * shade, 0.19 * shade)
+    let wood_hi = rw_core.rgb(0.66 * shade, 0.46 * shade, 0.29 * shade)
+    let roof = rw_core.rgb(0.82 * shade, 0.35 * shade, 0.28 * shade)
+    let roof_shade = rw_core.rgb(0.56 * shade, 0.21 * shade, 0.18 * shade)
+    let roof_hi = rw_core.rgb(0.96 * shade, 0.55 * shade, 0.38 * shade)
+    let brick = rw_core.rgb(0.62 * shade, 0.40 * shade, 0.34 * shade)
+    let brick_hi = rw_core.rgb(0.76 * shade, 0.52 * shade, 0.44 * shade)
+    let inner = rw_core.rgb(0.24, 0.15, 0.12)
+    let linen = rw_core.rgb(0.96, 0.90, 0.76)
+    let linen_hi = rw_core.rgb(1.0, 0.97, 0.90)
+    let warm = rw_core.rgb(1.0, 0.86, 0.56)
+
+    rw_render.round_rect(mut c, sx - 68.0, sy - 110.0, 136.0, 110.0, 7.0, wall)
+    rw_render.round_rect(mut c, sx + 30.0, sy - 107.0, 36.0, 104.0, 6.0, rw_core.with_a(wall_shade, 0.42))
+    rw_render.round_rect(mut c, sx - 68.0, sy - 21.0, 136.0, 21.0, 6.0, rw_core.with_a(wall_shade, 0.42))
+    rw_render.round_rect(mut c, sx - 70.5, sy - 111.0, 9.0, 111.0, 3.5, rw_core.with_a(wood, 0.97))
+    rw_render.round_rect(mut c, sx + 61.5, sy - 111.0, 9.0, 111.0, 3.5, rw_core.with_a(wood, 0.97))
+    rw_render.round_rect(mut c, sx - 70.5, sy - 12.0, 141.0, 12.0, 5.0, rw_core.with_a(wood, 0.98))
+
+    rw_render.circle(mut c, sx, sy - 51.0, 43.5, rw_core.with_a(wood_hi, 0.98))
+    rw_render.round_rect(mut c, sx - 43.5, sy - 51.0, 87.0, 48.0, 3.0, rw_core.with_a(wood_hi, 0.98))
+    rw_render.circle(mut c, sx, sy - 51.0, 38.4, inner)
+    rw_render.round_rect(mut c, sx - 38.4, sy - 51.0, 76.8, 48.0, 2.0, inner)
+    rw_render.glow(mut c, sx, sy - 37.5, 48.0, rw_core.rgba(1.0, 0.78, 0.42, 0.16 + 0.14 * lamp))
+    rw_render.round_rect(mut c, sx - 37.5, sy - 13.5, 75.0, 12.0, 3.0, rw_core.rgba(0.34, 0.22, 0.16, 0.85))
+    draw_home_picture(mut c, sx - 21.0, sy - 65.1)
+    let bed = if tier >= 2u32 { rw_core.rgb(0.26, 0.52, 0.54) } else if tier >= 1u32 { rw_core.rgb(0.84, 0.58, 0.34) } else { rw_core.rgb(0.90, 0.74, 0.46) }
+    let trim = if tier >= 2u32 { rw_core.rgb(0.98, 0.84, 0.54) } else if tier >= 1u32 { rw_core.rgb(0.98, 0.90, 0.76) } else { rw_core.rgb(1.0, 0.94, 0.80) }
+    rw_render.round_rect(mut c, sx - 34.5, sy - 18.0, 69.0, 16.5, 6.0, wood)
+    rw_render.round_rect(mut c, sx - 31.5, sy - 25.5, 63.0, 16.5, 6.75, linen)
+    rw_render.round_rect(mut c, sx - 28.5, sy - 39.0, 27.0, 15.0, 6.75, linen_hi)
+    rw_render.round_rect(mut c, sx - 24.9, sy - 34.8, 19.5, 6.6, 3.3, rw_core.rgb(1.0, 0.92, 0.82))
+    rw_render.round_rect(mut c, sx + 1.5, sy - 27.8, 30.0, 15.8, 6.0, rw_core.with_a(bed, 0.98))
+    rw_render.rect(mut c, sx + 4.5, sy - 21.6, 24.0, 3.0, rw_core.with_a(trim, 0.78))
+    if tier >= 1u32 {
+        rw_render.round_rect(mut c, sx + 6.0, sy - 38.4, 24.0, 13.5, 6.0, rw_core.rgba(0.98, 0.82, 0.72, 0.98))
+    }
+    rw_render.line(mut c, sx, sy - 89.2, sx, sy - 85.4, 2.1, rw_core.rgba(0.22, 0.16, 0.12, 0.85))
+    rw_render.glow(mut c, sx, sy - 80.4, 30.0, rw_core.rgba(1.0, 0.84, 0.50, 0.42 * lamp))
+    rw_render.round_rect(mut c, sx - 6.3, sy - 85.5, 12.6, 4.5, 2.1, rw_core.rgba(0.30, 0.22, 0.18, 0.96))
+    rw_render.circle(mut c, sx, sy - 79.2, 4.5, rw_core.rgba(1.0, 0.88, 0.56, 0.98))
+    rw_render.circle(mut c, sx, sy - 78.5, 2.1, rw_core.rgba(1.0, 0.98, 0.84, 0.95))
+    let max_t = if trinkets > 6u32 { 6u32 } else { trinkets }
+    let mut_q: u32 = 0u32
+    while mut_q < max_t {
+        let t = (mut_q.to_f32() + 1.0) / (max_t.to_f32() + 1.0)
+        let a = rw_core.PI + t * rw_core.PI
+        let bx2 = sx + std.f32.cos(a) * 41.0
+        let by2 = sy - 51.0 + std.f32.sin(a) * 41.0
+        if mut_q % 3u32 == 0u32 {
+            rw_render.circle(mut c, bx2, by2, 3.0, rw_core.rgba(0.94, 0.56, 0.66, 0.96))
+            rw_render.circle(mut c, bx2 - 0.9, by2 - 0.9, 1.05, rw_core.rgba(1.0, 0.92, 0.94, 0.90))
+        } else if mut_q % 3u32 == 1u32 {
+            rw_render.circle(mut c, bx2, by2, 3.0, rw_core.rgba(0.56, 0.80, 0.96, 0.96))
+            rw_render.circle(mut c, bx2 - 0.9, by2 - 0.9, 1.05, rw_core.rgba(0.92, 0.98, 1.0, 0.90))
+        } else {
+            rw_render.circle(mut c, bx2, by2, 2.9, rw_core.rgba(1.0, 0.82, 0.42, 0.96))
+            rw_render.circle(mut c, bx2 - 0.9, by2 - 0.9, 1.05, rw_core.rgba(1.0, 0.96, 0.80, 0.90))
+        }
+        mut_q += 1u32
+    }
+    rw_render.round_rect(mut c, sx - 38.4, sy - 4.8, 76.8, 7.2, 3.0, rw_core.with_a(wood, 0.98))
+    if tier >= 1u32 {
+        rw_render.round_rect(mut c, sx - 28.5, sy - 3.3, 57.0, 6.6, 3.0, rw_core.rgba(0.78, 0.48, 0.34, 0.96))
+        rw_render.rect(mut c, sx - 22.5, sy - 1.5, 45.0, 2.7, rw_core.rgba(0.98, 0.88, 0.72, 0.78))
+    }
+
+    rw_render.round_rect(mut c, sx - 99.0, sy - 108.0, 198.0, 10.5, 5.2, rw_core.with_a(roof_shade, 0.99))
+    rw_render.round_rect(mut c, sx + 37.5, sy - 162.0, 18.0, 40.5, 3.6, brick)
+    rw_render.rect(mut c, sx + 40.5, sy - 159.0, 3.6, 34.5, rw_core.rgba(brick_hi.r, brick_hi.g, brick_hi.b, 0.55))
+    rw_render.round_rect(mut c, sx + 34.5, sy - 165.9, 24.0, 7.5, 3.0, rw_core.with_a(roof_shade, 0.99))
+    rw_render.tri(mut c, sx - 93.0, sy - 105.0, sx + 93.0, sy - 105.0, sx, sy - 165.0, roof)
+    rw_render.tri(mut c, sx + 3.0, sy - 162.0, sx + 90.0, sy - 106.5, sx + 24.0, sy - 106.5, rw_core.with_a(roof_shade, 0.46))
+    rw_render.tri(mut c, sx - 4.5, sy - 160.5, sx - 87.0, sy - 106.5, sx - 21.0, sy - 106.5, rw_core.rgba(roof_hi.r, roof_hi.g, roof_hi.b, 0.16))
+    rw_render.line(mut c, sx - 6.0, sy - 159.9, sx - 86.2, sy - 108.0, 4.2, rw_core.rgba(roof_hi.r, roof_hi.g, roof_hi.b, 0.50))
+    rw_render.quad(mut c, sx - 34.5, sy - 142.5, sx, sy - 138.0, sx + 34.5, sy - 142.5, 2.2, rw_core.rgba(roof_shade.r, roof_shade.g, roof_shade.b, 0.45))
+    rw_render.quad(mut c, sx - 55.5, sy - 129.0, sx, sy - 124.5, sx + 55.5, sy - 129.0, 2.4, rw_core.rgba(roof_shade.r, roof_shade.g, roof_shade.b, 0.50))
+    rw_render.quad(mut c, sx - 76.5, sy - 115.5, sx, sy - 111.0, sx + 76.5, sy - 115.5, 2.6, rw_core.rgba(roof_shade.r, roof_shade.g, roof_shade.b, 0.55))
+    rw_render.round_rect(mut c, sx - 8.4, sy - 167.1, 16.8, 8.1, 3.9, rw_core.with_a(roof_shade, 0.99))
+    draw_nest_star(mut c, sx, sy - 173.2, 1.35, 0.95)
+    if tier >= 1u32 {
+        draw_smoke(mut c, sx + 46.5, sy - 169.0, 0.85, 73u64, time, rw_core.rgb(0.92, 0.90, 0.88), 0.9 + 0.3 * tier.to_f32())
+    }
+    rw_render.glow(mut c, sx, sy - 132.0, 36.0, rw_core.rgba(1.0, 0.84, 0.50, 0.24 * lamp))
+    rw_render.circle(mut c, sx, sy - 132.0, 11.1, rw_core.with_a(wood_hi, 0.98))
+    rw_render.circle(mut c, sx, sy - 132.0, 8.0, rw_core.rgba(warm.r, warm.g, warm.b, 0.66 + 0.30 * lamp))
+    rw_render.circle(mut c, sx, sy - 132.0, 3.3, rw_core.rgba(1.0, 0.97, 0.82, 0.55 + 0.40 * lamp))
+    rw_render.line(mut c, sx - 7.3, sy - 132.0, sx + 7.3, sy - 132.0, 2.1, rw_core.with_a(wood_hi, 0.85))
+    rw_render.line(mut c, sx, sy - 139.3, sx, sy - 124.7, 2.1, rw_core.with_a(wood_hi, 0.85))
+    let sign = rw_core.rgb(0.68 * shade, 0.48 * shade, 0.30 * shade)
+    let sign_hi = rw_core.rgb(0.88 * shade, 0.66 * shade, 0.42 * shade)
+    rw_render.round_rect(mut c, sx - 16.5, sy - 116.1, 33.0, 18.75, 5.2, rw_core.rgba(0.24, 0.15, 0.12, 0.35))
+    rw_render.round_rect(mut c, sx - 16.5, sy - 117.9, 33.0, 18.75, 5.2, sign)
+    rw_render.round_rect(mut c, sx - 12.9, sy - 115.8, 25.8, 3.6, 1.8, rw_core.rgba(sign_hi.r, sign_hi.g, sign_hi.b, 0.70))
+    rw_render.circle(mut c, sx - 12.9, sy - 110.6, 1.4, rw_core.rgba(sign_hi.r, sign_hi.g, sign_hi.b, 0.80))
+    rw_render.circle(mut c, sx + 12.9, sy - 110.6, 1.4, rw_core.rgba(sign_hi.r, sign_hi.g, sign_hi.b, 0.80))
+    draw_nest_star(mut c, sx, sy - 108.6, 1.25, 0.96)
+    if tier >= 2u32 {
+        for eb in 0..6u32 {
+            let col = eb % 2u32
+            let row = eb / 2u32
+            let bx3 = sx + (if col == 0u32 { -1.0 } else { 1.0 }) * (24.0 + row.to_f32() * 24.0)
+            let ga = 0.72 + 0.26 * std.f32.sin(time * 2.3 + eb.to_f32() * 1.3)
+            rw_render.line(mut c, bx3, sy - 98.1, bx3, sy - 95.4, 1.8, rw_core.rgba(0.24, 0.18, 0.14, 0.60))
+            rw_render.glow(mut c, bx3, sy - 93.3, 16.0, rw_core.rgba(1.0, 0.80, 0.46, 0.30 * ga))
+            rw_render.circle(mut c, bx3, sy - 93.3, 3.3, rw_core.rgba(1.0, 0.88, 0.58, 0.96 * ga))
+            rw_render.circle(mut c, bx3 - 0.9, sy - 94.3, 1.2, rw_core.rgba(1.0, 0.98, 0.86, 0.92 * ga))
+        }
+    }
+    draw_nest_flower(mut c, sx - 54.0, sy + 3.5, 1.35, rw_core.rgb(0.98, 0.74, 0.80), time, 0.4)
+    draw_nest_flower(mut c, sx - 42.0, sy + 5.0, 0.95, rw_core.rgb(1.0, 0.90, 0.68), time, 1.7)
+    draw_nest_flower(mut c, sx + 52.0, sy + 3.5, 1.2, rw_core.rgb(0.84, 0.86, 0.99), time, 2.6)
+}
+
+pub fn draw_sleeper(mut c: CmdBuf, nest: rw_content.Spot, home_tier: u32, cam: rw_player.Camera, time: f32) {
+    if !nest.valid { return }
+    let sx = rw_player.cam_to_stage_x(cam, nest.x)
+    let sy = rw_player.cam_to_stage_y(cam, nest.y)
+    if sx < -80.0 || sx > 1040.0 { return }
+    let tier = home_tier
+    let breath = std.f32.sin(time * 1.6) * 0.8
+    let ry = 15.0 + breath * 0.5
+    let rx = 38.0 + breath * 0.4
+    let cy = sy + 8.0 - ry
+    let base = if tier >= 2u32 { rw_core.rgb(0.26, 0.52, 0.54) } else if tier >= 1u32 { rw_core.rgb(0.84, 0.58, 0.34) } else { rw_core.rgb(0.90, 0.74, 0.46) }
+    let trim = if tier >= 2u32 { rw_core.rgb(0.98, 0.84, 0.54) } else if tier >= 1u32 { rw_core.rgb(0.98, 0.90, 0.76) } else { rw_core.rgb(1.0, 0.94, 0.80) }
+    rw_render.ellipse(mut c, sx, cy + 1.4, rx + 1.8, ry + 1.4, rw_core.rgba(0.16, 0.10, 0.08, 0.38))
+    rw_render.ellipse(mut c, sx, cy, rx, ry, base)
+    rw_render.ellipse(mut c, sx - 8.0, cy - ry * 0.40, rx * 0.46, ry * 0.34, rw_core.rgba(1.0, 0.94, 0.84, 0.42))
+    rw_render.quad(mut c, sx - rx * 0.86, cy + ry * 0.10, sx, cy + ry * 0.52, sx + rx * 0.86, cy + ry * 0.10, 2.2, rw_core.rgba(trim.r, trim.g, trim.b, 0.68))
+    rw_render.quad(mut c, sx - rx * 0.60, cy + ry * 0.48, sx, cy + ry * 0.76, sx + rx * 0.60, cy + ry * 0.48, 1.8, rw_core.rgba(trim.r, trim.g, trim.b, 0.52))
+    let cuff_y = cy - ry + 0.5
+    rw_render.round_rect(mut c, sx - 30.0, cuff_y, 60.0, 9.0, 4.4, trim)
+    for kl in 0..7u32 {
+        let kx = sx - 22.5 + kl.to_f32() * 7.5
+        rw_render.line(mut c, kx, cuff_y + 2.3, kx, cuff_y + 6.6, 1.6, rw_core.rgba(trim.r * 0.80, trim.g * 0.80, trim.b * 0.80, 0.55))
+    }
+    let paw_l = sx - 18.5
+    let paw_r = sx + 18.5
+    let paw_y = cuff_y + 5.5
+    rw_render.circle(mut c, paw_l, paw_y + 1.3, 4.5, rw_core.rgb(0.42, 0.42, 0.42))
+    rw_render.circle(mut c, paw_r, paw_y + 1.3, 4.5, rw_core.rgb(0.42, 0.42, 0.42))
+    rw_render.circle(mut c, paw_l, paw_y, 4.2, rw_core.rgb(1.0, 1.0, 1.0))
+    rw_render.circle(mut c, paw_r, paw_y, 4.2, rw_core.rgb(1.0, 1.0, 1.0))
+    rw_render.circle(mut c, paw_l - 1.3, paw_y - 1.3, 1.3, rw_core.rgba(1.0, 0.94, 0.94, 0.55))
+    rw_render.circle(mut c, paw_r - 1.3, paw_y - 1.3, 1.3, rw_core.rgba(1.0, 0.94, 0.94, 0.55))
+    for z in 0..3u64 {
+        let ph = (time * 0.42 + z.to_f32() * 0.33) % 1.0
+        let zx = sx + 20.0 + ph * 24.0 + std.f32.sin(ph * 6.0 + z.to_f32() * 1.7) * 3.2
+        let zy = sy - 43.0 - ph * 34.0
+        let a = std.f32.sin(ph * rw_core.PI) * 0.86
+        if a > 0.06 {
+            let size = 9.5 + ph * 6.5
+            rw_render.text(mut c, zx + 1.1, zy + 1.1, size, 2u8, rw_core.rgba(0.20, 0.14, 0.12, a * 0.30), "z", 0u8)
+            rw_render.text(mut c, zx, zy, size, 2u8, rw_core.rgba(0.98, 0.94, 0.80, a), "z", 0u8)
+        }
+    }
+}
